@@ -1,0 +1,26 @@
+#!/usr/bin/env bash
+# Read trusted ZeroShot status JSON on stdin. The launcher verified native PR
+# delivery and fetched SHA before calling this exporter.
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
+[[ $# == 5 ]] || { echo 'Usage: export-receipt DIRECTORY RUN_ID STAGE SHA PINS_JSON' >&2; exit 1; }
+dir=$1 run=$2 stage=$3 sha=$4 pins=$5
+[[ $run =~ ^[a-zA-Z0-9_-]+$ && $sha =~ ^[0-9a-f]{40}$ ]]
+tmp=$(mktemp "$dir/.receipt.XXXXXXXX")
+trap 'rm -f -- "$tmp"' EXIT
+jq -e --arg run "$run" --arg s "$stage" --arg sha "$sha" --argjson pins "$pins" '
+  def decision: .=="pass" or .=="reject";
+  def report: type=="string" and test("\\S");
+  select(.runId==$run and .status.phase=="finished" and .status.terminalResult.status=="succeeded") |
+  .status.terminalResult.output |
+  select(.headRevision==$sha and .stage==$s and (.pinsJson|fromjson)==$pins) |
+  select((.tests|type=="array" and (map(.name)|sort)==["dependency-pins","stack-test"]
+    and all(.[]; (.verdict|decision) and (.report|report))) and
+    (.contractDecision|decision) and (.contractReport|report) and
+    (.failureDecision|decision) and (.failureReport|report)) |
+  {runId:$run,stage:$s,sha:$sha,pins:$pins,tests,
+   reviews:[{role:"contract",reviewer:"contract",verdict:.contractDecision,report:.contractReport},
+            {role:"failure",reviewer:"failure",verdict:.failureDecision,report:.failureReport}]}
+' > "$tmp"
+mv -T "$tmp" "$dir/$run.json"

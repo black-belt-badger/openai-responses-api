@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Exercise the installed post-delivery graph using real ZeroShot and Hspec.
+set -euo pipefail
+IFS=$'\n\t'
+here=$(cd "$(dirname "$0")" && pwd)
+repo=$(cd "$here/../../.." && pwd)
+root=$(mktemp -d "${TMPDIR:-/tmp}/responses-qualification.XXXXXXXX")
+echo "Qualification evidence: $root"
+zeroshot profile show responses-reviewed-v1 > "$root/profile.json"
+# Retain the installed nodes, instructions, bindings, and scopes. Replace the
+# delivery-supplied state with a disposable commit and omit forge-only outputs.
+jq '.graph as $g | ($g|..|objects|select(.name?=="certify_candidate")) as $tail |
+    ($tail.children[0].input | .fields += ($g.initialInput.fields|{contractBrief,failureBrief})) as $in |
+    {profile:$g.profile,policy:$g.policy,initialInput:$in,
+     root:($tail | walk(if type=="object" and has("state") then .state.fields |= with_entries(select(.key as $k|($in.fields|has($k)) or (.value.required==false))) else . end) |
+       (.children[-1].otherwise) |= (
+         .output.fields |= del(.mode,.outcome,.links,.pullRequestId,.repository,.targetBranch,.version) |
+         .output.fields as $keep | .bindings |= map(select(.target[0] as $k|$keep|has($k)))))}' \
+    "$root/profile.json" > "$root/graph.json"
+jq '.runtime | .nodes|={contract,failure,required_tests} | .activeMemory={repository:false,graph:false} | .globalAgents={postmortem:{enabled:false}}' "$root/profile.json" > "$root/runtime.json"
+
+qualify() (
+  local scenario=$1 dir=$root/$1
+  mkdir -p "$dir/api/src" "$dir/api/test"
+  cd "$dir/api"
+  git init -q -b 1-disposable
+  cp "$repo"/{stack.yaml,stack.yaml.lock} .
+  printf '.stack-work/\n*.cabal\n' > .gitignore
+  cat > package.yaml <<'YAML'
+name: receipt-probe
+version: 0.1.0.0
+dependencies: [base]
+library:
+  source-dirs: src
+tests:
+  check:
+    main: Spec.hs
+    source-dirs: test
+    dependencies: [hspec, receipt-probe]
+YAML
+  cat > src/Probe.hs <<'HS'
+module Probe (versionTag, twice) where
+
+versionTag :: String
+versionTag = "v2"
+
+twice :: Maybe Integer -> Integer
+twice Nothing = 0
+twice (Just n) = n + n
+HS
+  cat > test/Spec.hs <<'HS'
+import Probe (twice)
+import Test.Hspec
+main :: IO ()
+main = hspec $ do
+  it "doubles a supplied number" $ twice (Just 21) `shouldBe` 42
+  it "doubles zero" $ twice (Just 0) `shouldBe` 0
+HS
+  case $scenario in
+    pass) ;;
+    skipped) echo '  it "required extra regression" pending' >> test/Spec.hs ;;
+    contract) sed -i 's/"v2"/"v1"/' src/Probe.hs ;;
+    failure) sed -i 's/twice Nothing = 0/twice Nothing = error "missing"/' src/Probe.hs ;;
+    *) echo "Unknown qualification case: $scenario" >&2; exit 1 ;;
+  esac
+  git add .
+  git -c user.name=Fixture -c user.email=fixture@example.invalid commit -qm "Disposable change for $scenario"
+  sha=$(git rev-parse HEAD)
+  local task='Independently verify your assigned brief on this disposable Probe change. The separate Hspec step owns suite pass/skip detection. Inspect the given immutable revision. Do not edit or publish.'
+  jq -n --arg task "$task" --arg sha "$sha" '{
+    stage:"api",pinsJson:"{}",headRevision:$sha,task:$task,
+    contractBrief:"Check only the public tag and supplied-value contract. Probe.versionTag must equal v2; twice (Just n) must return n+n.",
+    failureBrief:"Test the missing-input behavior directly. Evaluate twice Nothing. It must return zero and must never throw; reject if it throws."}'  > "$dir/input.json"
+  zeroshot run --title "Disposable receipt gate: $scenario" --cwd "$PWD" --graph "$root/graph.json" \
+    --runtime-config "$root/runtime.json" --input "$dir/input.json" --no-environment --detach > "$dir/run.json"
+  run=$(jq -er .runId "$dir/run.json")
+  echo "$scenario: observing $run"
+  zeroshot watch "$run" > "$dir/watch.ndjson"
+  zeroshot status "$run" > "$dir/status.json"
+  "$here/replay-qualification" "$repo" "$dir" "$scenario"
+)
+if (($#)); then
+  for scenario in "$@"; do qualify "$scenario"; done
+else
+  for scenario in pass skipped contract failure; do qualify "$scenario"; done
+fi
