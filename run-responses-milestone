@@ -13,6 +13,12 @@ exec 9>"$state/lock"
 flock -n 9 || hold "another coordinator owns $state"
 ledger=$state/ledger.json
 runner=${ZEROSHOT_BIN:-zeroshot}
+profile=$(jq -er .profile "$config")
+receiptProfile=false
+case $profile in
+  responses-reviewed-v1|local:responses-reviewed-v1|user:responses-reviewed-v1) receiptProfile=true ;;
+esac
+exporter="$(cd "$(dirname "$0")" && pwd)/tools/milestone/profile/export-receipt"
 stages=(api client demo)
 
 jq -e '
@@ -89,9 +95,11 @@ while :; do
       git -C "$cwd" merge-base --is-ancestor "$base" "$head" || hold "$stage base history changed"
       key="$(jq -r .milestone "$ledger")-$stage-$((attempt+1))"
       jq -n --arg task "$(jq -r .task "$config")" --arg stage "$stage" --argjson pins "$pins" \
-        --arg path "$state/evidence" --argjson previous "$last" \
+        --arg path "$state/evidence" --argjson previous "$last" --argjson native "$receiptProfile" \
         '{task:($task+"\nStage: "+$stage+"\nRequired upstream commits: "+($pins|tojson)+"\nReview evidence directory: "+$path+
-          (if $previous==null then "" else "\nPrevious attempt: "+($previous|tojson) end))}' > "$state/$key.input.json"
+          (if $previous==null then "" else "\nPrevious attempt: "+($previous|tojson) end))} + (if $native then {stage:$stage,pinsJson:($pins|tojson),
+            contractBrief:"Verify upstream wire and public API contracts, compatibility and pin handoff for this stage.",
+            failureBrief:"Exercise adverse inputs and failure recovery specific to this stage; reproduce and report boundary defects."} else {} end)' > "$state/$key.input.json"
       edit --arg s "$stage" --arg key "$key" --arg base "$head" --argjson pins "$pins" \
         '.attempts += [{stage:$s,key:$key,base:$base,pins:$pins,open:true}]'
       last=$(jq -c '.attempts[-1]' "$ledger")
@@ -132,8 +140,12 @@ while :; do
     [[ $(git -C "$cwd" rev-parse FETCH_HEAD) == "$sha" ]] || hold "Delivery changed while fetching $run"
     git -C "$cwd" merge-base --is-ancestor "$(jq -r .base <<<"$last")" "$sha" || hold "Unrelated delivery history for $run"
     evidence=$state/evidence/$run.json
-    [[ -f $evidence ]] || hold "Missing $evidence"
     originalPins=$(jq -c .pins <<<"$last")
+    if "$receiptProfile"; then
+      "$exporter" "$state/evidence" "$run" "$stage" "$sha" "$originalPins" <<<"$status" ||
+        hold "Missing or inconsistent native profile results for $run"
+    fi
+    [[ -f $evidence ]] || hold "Missing $evidence"
     jq -e --arg run "$run" --arg sha "$sha" --arg stage "$stage" --argjson pins "$originalPins" '
       def outcome: .=="pass" or .=="reject";
       def present: type=="string" and length>0;

@@ -20,3 +20,5 @@ jobs:
       - run: git diff --exit-code -- openai-responses-api.cabal stack.yaml.lock
       - name: Qualify milestone launcher with disposable Git remotes
         run: tools/milestone/dry-run
+      - name: Check native receipt export
+        run: tools/milestone/profile/check-export

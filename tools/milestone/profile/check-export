@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# Fast guard tests. Real graph/agent qualification is an explicit operator task.
+set -euo pipefail
+IFS=$'\n\t'
+here=$(cd "$(dirname "$0")" && pwd)
+tmp=$(mktemp -d)
+trap 'rm -rf -- "$tmp"' EXIT
+sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+pin=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+pins=$(jq -nc --arg pin "$pin" '{api:$pin}')
+jq -n --arg sha "$sha" --arg pins "$pins" '{
+  runId:"example",status:{phase:"finished",terminalResult:{status:"succeeded",output:{
+    headRevision:$sha,stage:"client",pinsJson:$pins,
+    tests:[{name:"dependency-pins",verdict:"pass",report:"checked locks"},
+           {name:"stack-test",verdict:"pass",report:"suite passed"}],
+    contractDecision:"pass",contractReport:"contract report",
+    failureDecision:"reject",failureReport:"regression at boundary"}}}}' > "$tmp/status"
+export_one() { "$here/export-receipt" "$tmp" example client "$sha" "$pins"; }
+export_one < "$tmp/status"
+jq -e '[.reviews[].verdict]==["pass","reject"]' "$tmp/example.json" >/dev/null
+for edit in '.runId="other"' '.status.phase="suspended"' '.status.terminalResult.output.headRevision="other"' \
+  '.status.terminalResult.output.pinsJson="{}"' '.status.terminalResult.output.tests|=.[0:1]' \
+  '.status.terminalResult.output.failureReport=" "' 'del(.status.terminalResult.output.contractDecision)'; do
+  rm -f "$tmp/example.json"
+  if jq "$edit" "$tmp/status" | export_one; then echo "Unexpected acceptance: $edit" >&2; exit 1; fi
+  [[ ! -e $tmp/example.json ]]
+done
+echo 'PASS receipt identity, required results and both role-specific records'

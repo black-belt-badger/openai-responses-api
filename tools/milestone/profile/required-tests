@@ -1,0 +1,45 @@
+#!/usr/bin/env bash
+# A native graph step: read typed input on stdin and return two explicit test records.
+set -euo pipefail
+IFS=$'\n\t'
+input=$(cat)
+sha=$(jq -er '.headRevision|select(test("^[a-f0-9]{40}$"))' <<<"$input")
+stage=$(jq -er '.stage|select(.=="api" or .=="client" or .=="demo")' <<<"$input")
+pins=$(jq -ec '.pinsJson|fromjson|objects' <<<"$input")
+unset OPENAI_API_KEY OPENAI_RUN_LIVE
+scratch=$(mktemp -d "${TMPDIR:-/tmp}/responses-tests.XXXXXXXX")
+trap 'rm -rf -- "$scratch"' EXIT
+# Work from the immutable delivery object, never from uncommitted worker files.
+git archive "$sha" | tar -x -C "$scratch"
+cd "$scratch"
+pinVerdict=reject
+if ruby -ryaml -rjson - "$stage" "$pins" <<'RUBY'
+stage, raw = ARGV
+pins = JSON.parse(raw)
+expected = %w[api client demo].take_while { |s| s != stage }
+abort "wrong dependency set" unless pins.keys.sort == expected.sort
+deps = YAML.safe_load_file("stack.yaml").fetch("extra-deps", [])
+locked = YAML.safe_load_file("stack.yaml.lock").fetch("packages", [])
+pins.each do |name, sha|
+  url = "https://github.com/black-belt-badger/openai-responses-#{name}.git"
+  abort "invalid pin" unless sha.match?(/\A[0-9a-f]{40}\z/)
+  match = ->(d) { d.is_a?(Hash) && d["git"] == url }
+  specs = deps.select(&match)
+  locks = locked.select { |d| match.call(d["original"]) || match.call(d["completed"]) }
+  abort "missing or conflicting pin: #{name}" unless specs.size == 1 && specs.first["commit"] == sha &&
+    locks.size == 1 && %w[original completed].all? { |k| match.call(locks.first[k]) && locks.first[k]["commit"] == sha }
+end
+RUBY
+then pinVerdict=pass; fi
+
+testVerdict=reject
+if stack --system-ghc test --rerun-tests --test-arguments='--fail-on=pending --fail-on=empty' > test.log 2>&1 &&
+   grep -Eq '(^|[[:space:]])[1-9][0-9]* examples?, 0 failures?([[:space:]]|$)' test.log &&
+   ! grep -Eq '[1-9][0-9]* pending|# PENDING:' test.log; then
+  testVerdict=pass
+fi
+# Include bounded diagnostic output; no synthetic passing record for a missing suite.
+report=$(tail -c 3500 test.log)
+jq -n --arg p "$pinVerdict" --arg t "$testVerdict" --arg sha "$sha" --arg log "$report" \
+  '{tests:[{name:"dependency-pins",verdict:$p,report:("Checked stack.yaml and stack.yaml.lock at "+$sha)},
+           {name:"stack-test",verdict:$t,report:("stack test at "+$sha+"\n"+$log)}]}'
