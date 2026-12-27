@@ -1,0 +1,25 @@
+name: openai-responses-api
+version: 0.1.0.0
+license: MIT
+github: black-belt-badger/openai-responses-api
+synopsis: Wire types for text requests and response text extraction
+dependencies:
+  - base >= 4.20 && < 5
+ghc-options: -Wall -Werror
+library:
+  source-dirs: src
+  dependencies:
+    - aeson
+    - text
+tests:
+  openai-responses-api-spec:
+    main: Spec.hs
+    source-dirs: test
+    dependencies:
+      - openai-responses-api
+      - hspec
+      - aeson
+      - text
+      - QuickCheck
+    build-tools:
+      - hspec-discover:hspec-discover
