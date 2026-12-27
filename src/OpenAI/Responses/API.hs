@@ -1,32 +1,82 @@
 {-# LANGUAGE OverloadedStrings #-}
-module OpenAI.Responses.API (TextRequest(..), TextResponse(..)) where
+module OpenAI.Responses.API
+  ( TextRequest(..), TextResponse(..), Response(..), Outcome(..), Output(..)
+  , FunctionCall(..), ServiceError(..), completedText
+  ) where
 
 import Data.Aeson
 import Data.Aeson.Types (Parser)
 import Data.Text (Text)
 
-data TextRequest = TextRequest { model :: Text, input :: Text }
-  deriving (Eq, Show)
+data TextRequest = TextRequest { model :: Text, input :: Text } deriving (Eq, Show)
 
 instance ToJSON TextRequest where
   toJSON req = object ["model" .= model req, "input" .= input req]
 
--- | Text segments in wire order. Tool calls and other non-text output are skipped.
 data TextResponse = TextResponse { responseId :: Text, textSegments :: [Text] }
   deriving (Eq, Show)
 
+data Response = Response { identifier :: Text, outcome :: Outcome, output :: [Output] }
+  deriving (Eq, Show)
+
+data Outcome = Completed | Incomplete (Maybe Text) | Failed (Maybe ServiceError)
+             | OtherStatus Text deriving (Eq, Show)
+
+data Output = Answer Text | Refusal Text | ToolCall FunctionCall | OtherOutput Text
+  deriving (Eq, Show)
+
+data FunctionCall = FunctionCall { callId :: Text, functionName :: Text, arguments :: Text }
+  deriving (Eq, Show)
+
+data ServiceError = ServiceError { errorCode :: Maybe Text, errorMessage :: Text }
+  deriving (Eq, Show)
+
+instance FromJSON ServiceError where
+  parseJSON = withObject "Service error" $ \o -> ServiceError <$> o .:? "code" <*> o .: "message"
+
+instance FromJSON Response where
+  parseJSON = withObject "Response" $ \o -> do
+    status <- o .: "status"
+    state <- case status of
+      "completed" -> pure Completed
+      "incomplete" -> do
+        details <- o .:? "incomplete_details"
+        Incomplete <$> maybe (pure Nothing) (.:? "reason") details
+      "failed" -> Failed <$> o .:? "error"
+      _ -> pure (OtherStatus status)
+    Response <$> o .: "id" <*> pure state <*> parseOutput o
+
+parseOutput :: Object -> Parser [Output]
+parseOutput o = (o .: "output" :: Parser [Value]) >>= fmap concat . traverse item
+  where
+    item = withObject "Output item" $ \v -> do
+      kind <- v .: "type"
+      case kind of
+        "message" -> (v .: "content" :: Parser [Value]) >>= traverse part
+        "function_call" -> do
+          call <- FunctionCall <$> v .: "call_id" <*> v .: "name" <*> v .: "arguments"
+          pure [ToolCall call]
+        _ -> pure [OtherOutput kind]
+    part = withObject "Content part" $ \v -> do
+      kind <- v .: "type"
+      case kind of
+        "output_text" -> Answer <$> v .: "text"
+        "refusal" -> Refusal <$> v .: "refusal"
+        _ -> pure (OtherOutput kind)
+
+-- | Project a finished text response. Other outcomes remain available in 'Response'.
+completedText :: Response -> Either String TextResponse
+completedText r = case outcome r of
+  Completed -> case [t | Refusal t <- output r] of
+    [] -> Right (TextResponse (identifier r) [t | Answer t <- output r])
+    reasons -> Left ("Refusal: " ++ show reasons)
+  state -> Left ("Response status: " ++ show state)
+
 instance FromJSON TextResponse where
-  parseJSON = withObject "Response" $ \o ->
-    TextResponse <$> o .: "id" <*> ((o .: "output" :: Parser [Value]) >>= fmap concat . traverse messageText)
-
-messageText :: Value -> Parser [Text]
-messageText = withObject "Output item" $ \o -> do
-  kind <- o .: "type"
-  if kind == ("message" :: Text)
-    then (o .: "content" :: Parser [Value]) >>= fmap concat . traverse contentText
-    else pure []
-
-contentText :: Value -> Parser [Text]
-contentText = withObject "Content part" $ \o -> do
-  kind <- o .: "type"
-  if kind == ("output_text" :: Text) then (:[]) <$> o .: "text" else pure []
+  parseJSON = withObject "Text response" $ \o -> do
+    -- Earlier versions also accepted text fixtures without a status.
+    status <- o .:? "status" :: Parser (Maybe Text)
+    r <- case status of
+      Nothing -> Response <$> o .: "id" <*> pure Completed <*> parseOutput o
+      Just _ -> parseJSON (Object o)
+    either fail pure (completedText r)
