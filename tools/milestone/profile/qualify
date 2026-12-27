@@ -6,18 +6,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 root=$(mktemp -d "${TMPDIR:-/tmp}/responses-qualification.XXXXXXXX")
 echo "Qualification evidence: $root"
-zeroshot profile show responses-reviewed-v1 > "$root/profile.json"
-# Retain the installed nodes, instructions, bindings, and scopes. Replace the
-# delivery-supplied state with a disposable commit and omit forge-only outputs.
-jq '.graph as $g | ($g|..|objects|select(.name?=="certify_candidate")) as $tail |
-    ($tail.children[0].input | .fields += ($g.initialInput.fields|{contractBrief,failureBrief})) as $in |
-    {profile:$g.profile,policy:$g.policy,initialInput:$in,
-     root:($tail | walk(if type=="object" and has("state") then .state.fields |= with_entries(select(.key as $k|($in.fields|has($k)) or (.value.required==false))) else . end) |
-       (.children[-1].otherwise) |= (
-         .output.fields |= del(.mode,.outcome,.links,.pullRequestId,.repository,.targetBranch,.version) |
-         .output.fields as $keep | .bindings |= map(select(.target[0] as $k|$keep|has($k)))))}' \
-    "$root/profile.json" > "$root/graph.json"
-jq '.runtime | .nodes|={contract,failure,required_tests} | .activeMemory={repository:false,graph:false} | .globalAgents={postmortem:{enabled:false}}' "$root/profile.json" > "$root/runtime.json"
+profiles=$here
+source "$profiles/gates.sh"
+check_certifier
 
 qualify() (
   local scenario=$1 dir=$root/$1
@@ -68,11 +59,11 @@ HS
   sha=$(git rev-parse HEAD)
   local task='Independently verify your assigned brief on this disposable Probe change. The separate Hspec step owns suite pass/skip detection. Inspect the given immutable revision. Do not edit or publish.'
   jq -n --arg task "$task" --arg sha "$sha" '{
-    stage:"api",pinsJson:"{}",headRevision:$sha,task:$task,
+    deliveryRunId:("disposable-"+$sha),stage:"api",pinsJson:"{}",headRevision:$sha,task:$task,
     contractBrief:"Check only the public tag and supplied-value contract. Probe.versionTag must equal v2; twice (Just n) must return n+n.",
     failureBrief:"Test the missing-input behavior directly. Evaluate twice Nothing. It must return zero and must never throw; reject if it throws."}'  > "$dir/input.json"
-  zeroshot run --title "Disposable receipt gate: $scenario" --cwd "$PWD" --graph "$root/graph.json" \
-    --runtime-config "$root/runtime.json" --input "$dir/input.json" --no-environment --detach > "$dir/run.json"
+  zeroshot run --title "Disposable receipt gate: $scenario" --cwd "$PWD" --worktree \
+    --profile responses-certify-v1 --input "$dir/input.json" --no-environment --detach > "$dir/run.json"
   run=$(jq -er .runId "$dir/run.json")
   echo "$scenario: observing $run"
   zeroshot watch "$run" > "$dir/watch.ndjson"

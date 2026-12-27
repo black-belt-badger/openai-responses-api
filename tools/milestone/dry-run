@@ -3,13 +3,41 @@ set -euo pipefail
 IFS=$'\n\t'
 here=$(cd "$(dirname "$0")" && pwd)
 launcher="$here/../../run-responses-milestone"
-export ZEROSHOT_BIN="$here/fake-zeroshot"
 # Isolate directories, repositories, credentials, hooks, and Git transport.
 root=$(mktemp -d "${TMPDIR:-/tmp}/responses-launcher.XXXXXXXX")
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file
 export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
 unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+unset REPLAY ZEROSHOT_BIN
+mkdir "$root/bin"
+ln -s "$here/fake-zeroshot" "$root/bin/zeroshot"
+ln -s "$here/fake-zeroshot" "$root/bin/gh"
+export REAL_GIT
+REAL_GIT=$(command -v git)
+cat > "$root/bin/git" <<'GIT'
+#!/usr/bin/env bash
+set -euo pipefail
+IFS=$'\n\t'
+# Redirect transports only. Keep the GitHub identity visible to the launcher.
+operation=${3:-}
+if [[ $operation == -c ]]; then operation=$5; fi
+case "${1:-} $operation" in
+  '-C merge')
+    if [[ -e $FIXTURE/interrupt-local-ff ]]; then rm "$FIXTURE/interrupt-local-ff"; exit 78; fi ;;
+  '-C fetch'|'-C push'|'-C ls-remote')
+    # Change the bare remote after the launcher's last read, just before
+    # receive-pack advertises the old object IDs for the actual push.
+    if [[ $operation == push && -f $FIXTURE/push-drift ]]; then
+      "$REAL_GIT" --git-dir="$FIXTURE/remotes/api.git" update-ref --stdin < "$FIXTURE/push-drift"
+      rm "$FIXTURE/push-drift"
+    fi
+    exec "$REAL_GIT" -c "url.file://$FIXTURE/remotes/.insteadOf=https://github.com/fixture/" "$@" ;;
+esac
+exec "$REAL_GIT" "$@"
+GIT
+chmod +x "$root/bin/git"
+export PATH=$root/bin:$PATH
 echo "Disposable repositories and ledgers: $root"
 fixture() {
   export FIXTURE="$root/$1"
@@ -19,15 +47,23 @@ fixture() {
   for stage in api client demo; do
     cwd=$FIXTURE/$stage
     git init --bare -q "$FIXTURE/remotes/$stage.git"
-    git init -q -b 1-work "$cwd"
-    git -C "$cwd" commit -q --allow-empty -m base
-    git -C "$cwd" remote add origin "$FIXTURE/remotes/$stage.git"
-    git -C "$cwd" push -qu origin HEAD
+    if [[ -n ${REPLAY:-} && $stage == api ]]; then
+      git clone -q --no-local "$REPLAY/api" "$cwd"
+      git -C "$cwd" branch -m 1-work
+      git -C "$cwd" remote remove origin
+    else
+      git init -q -b 1-work "$cwd"
+      git -C "$cwd" commit -q --allow-empty -m base
+    fi
+    git -C "$cwd" remote add origin "https://github.com/fixture/$stage.git"
+    git -C "$cwd" push -q origin HEAD HEAD:refs/heads/main
+    git -C "$cwd" branch -qu origin/main
     base=$(git -C "$cwd" rev-parse HEAD)
-    stages=$(jq -c --arg s "$stage" --arg cwd "$cwd" --arg base "$base" --arg origin "$FIXTURE/remotes/$stage.git" \
+    stages=$(jq -c --arg s "$stage" --arg cwd "$cwd" --arg base "$base" --arg origin "https://github.com/fixture/$stage.git" \
       '.+{($s):{cwd:$cwd,base:$base,origin:$origin,branch:"1-work",repository:("fixture/"+$s)}}' <<<"$stages")
   done
-  jq -n --argjson s "$stages" '{task:"Disposable qualification",profile:"fixture",maxAttempts:4,maxSeconds:300,pollSeconds:1,stages:$s}' > "$FIXTURE/config.json"
+  jq -n --argjson s "$stages" --arg replay "${REPLAY:-}" '{task:"Disposable qualification",profile:"responses-reviewed-v1",
+    maxAttempts:(if $replay=="" then 4 else 1 end),maxSeconds:300,pollSeconds:1,stages:$s}' > "$FIXTURE/config.json"
 }
 invoke() {
   local expected=$1 actual=0
@@ -39,6 +75,14 @@ order() {
   actual=$(sed -E 's/^.*-(api|client|demo)-[0-9]+$/\1/' "$FIXTURE/submissions" | paste -sd, -)
   [[ $actual == "$1" ]] || { echo "Unexpected submissions: $actual" >&2; exit 1; }
 }
+if [[ ${1:-} == --replay ]]; then
+  export REPLAY=$2
+  fixture replay
+  if [[ $3 == pass ]]; then invoke 78; order api,client; else invoke 2; order api; fi
+  cp "$FIXTURE/state/ledger.json" "$REPLAY/replay-ledger.json"
+  exit
+fi
+
 fixture handoff
 invoke 0
 order api,client,demo
@@ -65,6 +109,36 @@ order api,api,api,api
 grep -q 'attempt budget exhausted' "$FIXTURE/stderr"
 echo 'PASS budget exhaustion stops downstream work'
 
+fixture ancestry
+touch "$FIXTURE/unrelated"
+invoke 2
+order api
+grep -q 'Unrelated PR #75 history' "$FIXTURE/stderr"
+[[ ! -e $FIXTURE/certifications ]]
+echo 'PASS unrelated fetched PR history blocked before certification'
+
+fixture intent
+touch "$FIXTURE/interrupt-submit"
+invoke 75
+ledger=$FIXTURE/state/ledger.json
+cp "$ledger" "$FIXTURE/intent"
+jq -e '(.attempts|length)==1 and .attempts[0].open and .attempts[0].runId==null' "$ledger" >/dev/null
+git -C "$FIXTURE/api" push -q origin HEAD:refs/heads/release
+git -C "$FIXTURE/api" branch -qu origin/release
+invoke 2
+grep -q 'must track origin/main' "$FIXTURE/stderr"
+git -C "$FIXTURE/api" branch -qu origin/main
+touch "$FIXTURE/wrong-binding"
+invoke 1
+grep -q 'canonical PR delivery profile' "$FIXTURE/stderr"
+cmp "$FIXTURE/intent" "$ledger"
+[[ ! -e $FIXTURE/submissions && $(wc -l < "$FIXTURE/requests") == 1 ]]
+rm "$FIXTURE/interrupt-submit" "$FIXTURE/wrong-binding"
+invoke 0
+order api,client,demo
+jq -se '.[0]==.[1] and .[0].title=="Haskell Responses SDK #5 — API, attempt 1"' "$FIXTURE/requests" >/dev/null
+echo 'PASS interrupted intent blocks upstream and delivery profile drift and reuses the original request'
+
 fixture recovery
 touch "$FIXTURE/lost-receipt"
 invoke 75
@@ -81,6 +155,7 @@ grep -q 'missing native PR delivery' "$FIXTURE/stderr"
 rm "$FIXTURE/missing-delivery"
 invoke 0
 order api,client,demo
+jq -se '.[0]==.[1] and .[0].key!=.[0].title' "$FIXTURE/requests" >/dev/null
 echo 'PASS lost submission receipt, zero-exit suspension, missing delivery and reattachment'
 
 fixture interrupt
@@ -97,17 +172,248 @@ wait "$pid" && exit 1
 order api
 rm "$FIXTURE/pause"
 run=$(jq -er '.attempts[0].runId' "$FIXTURE/state/ledger.json")
-evidence="$FIXTURE/state/evidence/$run.json"
-mv "$evidence" "$FIXTURE/original-evidence"
-invoke 2
-grep -q 'Missing ' "$FIXTURE/stderr"
-for rewrite in '.sha="stale"' '.reviews[1].reviewer=.reviews[0].reviewer' '.pins={api:"obsolete"}' '.tests=[]'; do
-  jq "$rewrite" "$FIXTURE/original-evidence" > "$evidence"
+cp "$FIXTURE/$run.status" "$FIXTURE/original-delivery"
+for rewrite in '.runId="other"' '.status.terminalResult.output.extra=true' \
+   '.status.metadata.deliveryReceipt.links.url="wrong"' '.source.revision="wrong"' \
+   '.status.metadata.deliveryReceipt.targetBranch="other" | .status.terminalResult.output=.status.metadata.deliveryReceipt'; do
+  jq "$rewrite" "$FIXTURE/original-delivery" > "$FIXTURE/$run.status"
   invoke 2
-  grep -q 'Invalid or stale evidence' "$FIXTURE/stderr"
-  order api
+  [[ ! -e $FIXTURE/certifications ]]
 done
-mv "$FIXTURE/original-evidence" "$evidence"
+cp "$FIXTURE/original-delivery" "$FIXTURE/$run.status"
+git -C "$FIXTURE/api" push -q origin "$(cat "$FIXTURE/api-75.ref"):refs/heads/other"
+for rewrite in '.state="closed"' '.base.ref="release"' '.head.repo.full_name="fork/api"' \
+  '.head.ref="other"' '.head.sha="wrong"' '.number=76'; do
+  echo "$rewrite" > "$FIXTURE/api-75.edit"
+  invoke 2
+  [[ ! -e $FIXTURE/certifications ]]
+done
+rm "$FIXTURE/api-75.edit"
+touch "$FIXTURE/lost-cert"
+invoke 75
+cert=run-$(cat "$FIXTURE/certifications")
+cp "$FIXTURE/$cert.status" "$FIXTURE/original-cert"
+# A planted passing receipt cannot substitute for either native result.
+"$here/profile/export-receipt" "$FIXTURE/state/evidence" "$run" "$cert" api \
+  "$(jq -r .status.terminalResult.output.headRevision "$FIXTURE/original-cert")" '{}' \
+  < "$FIXTURE/original-cert" >/dev/null
+for rewrite in '.runId="other"' '.status.terminalResult.output.deliveryRunId="other"' \
+  '.status.terminalResult.output.headRevision="other"' '.status.terminalResult.output.stage="client"' \
+  '.status.terminalResult.output.pinsJson="{\"api\":\"stale\"}"' '.status.terminalResult.output.tests=[]' \
+  'del(.status.terminalResult.output.contractDecision)' '.status.terminalResult.output.failureReport=" "' \
+  '.status.terminalResult.output={report:"green CI, all approved"}'; do
+  jq "$rewrite" "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
+  invoke 2
+  order api
+  jq -e '.accepted=={} and .attempts[0].open' "$FIXTURE/state/ledger.json" >/dev/null
+  [[ $(git -C "$FIXTURE/api" rev-parse HEAD) == "$(jq -r .stages.api.base "$FIXTURE/config.json")" ]]
+done
+cp "$FIXTURE/original-cert" "$FIXTURE/$cert.status"
 invoke 0
 order api,client,demo
-echo 'PASS process interruption, reattachment and fail-closed review evidence'
+jq -se '.[1]==.[2] and .[1].key==.[0].key+"-certify"' "$FIXTURE/requests" >/dev/null
+echo 'PASS interrupted observation, forged PR and certification receipts, lost certification submission'
+
+reject() { "$launcher" --reject-failed "$1" "${2:-75}" "${3:-$sha}" "$FIXTURE/config.json" "$FIXTURE/state"; }
+
+# The first managed client PR exists even though neither numbered tip moved.
+fixture unmapped
+touch "$FIXTURE/unconfirmed-client"
+invoke 2
+invoke 2
+grep -q 'requires explicit rejection' "$FIXTURE/stderr"
+ledger=$FIXTURE/state/ledger.json
+cp "$ledger" "$FIXTURE/failed"
+run=$(jq -er '.attempts[1].runId' "$ledger")
+base=$(jq -er '.attempts[1].base' "$ledger")
+ref=$(cat "$FIXTURE/client-75.ref")
+bare=$FIXTURE/remotes/client.git
+sha=$(git --git-dir="$bare" rev-parse "refs/heads/$ref")
+[[ $sha != "$base" ]]
+echo '.head.ref="1-work"' > "$FIXTURE/client-75.edit"
+if reject "$run" 2>/dev/null; then exit 1; fi
+rm "$FIXTURE/client-75.edit"
+git --git-dir="$bare" update-ref refs/heads/1-work "$sha" "$base"
+if reject "$run" 2>/dev/null; then exit 1; fi
+git --git-dir="$bare" update-ref refs/heads/1-work "$base" "$sha"
+cmp "$FIXTURE/failed" "$ledger"
+reject "$run"
+cp "$ledger" "$FIXTURE/rejected"
+reject "$run"
+cmp "$FIXTURE/rejected" "$ledger"
+order api,client
+jq -e --slurpfile before "$FIXTURE/failed" --arg ref "$ref" --arg sha "$sha" '
+  .attempts[1].failedPR=={pullRequestId:"75",branch:$ref,sha:$sha} and
+  .attempts[1].disposition=="rejected-failed" and .attempts[1].open==false and
+  (del(.attempts[1].failedPR,.attempts[1].disposition)|.attempts[1].open=true)==$before[0]
+' "$ledger" >/dev/null
+[[ $(git -C "$FIXTURE/client" rev-parse HEAD) == "$base" &&
+   $(git --git-dir="$bare" rev-parse refs/heads/1-work) == "$base" &&
+   $(git --git-dir="$bare" rev-parse "refs/heads/$ref") == "$sha" ]]
+invoke 0
+order api,client,client,demo
+jq -e --arg base "$base" '
+  .attempts[2].base==$base and .attempts[2].pins==.attempts[1].pins and
+  .attempts[2].title=="Haskell Responses SDK #5 — Client, attempt 2" and
+  .accepted.client.runId==.attempts[2].runId and .accepted.client.sha==.attempts[3].pins.client
+' "$ledger" >/dev/null
+[[ $(git --git-dir="$bare" rev-parse "refs/heads/$ref") == "$sha" ]]
+echo 'PASS first unconfirmed client PR stays evidence only through rejection and certified retry'
+
+fixture unconfirmed
+touch "$FIXTURE/unconfirmed-api"
+invoke 2
+run=run-$(cat "$FIXTURE/submissions")
+ref=$(cat "$FIXTURE/api-75.ref")
+sha=$(git -C "$FIXTURE/api" rev-parse "$ref")
+git -C "$FIXTURE/api" merge -q --ff-only "$sha"
+git -C "$FIXTURE/api" push -q origin HEAD
+# A modern attempt cannot bootstrap a preserved PR from unexpected branch drift.
+if reject "$run" 2>/dev/null; then exit 1; fi
+# Reproduce the old open failed ledger on the live, already-synchronized refs.
+ledger=$FIXTURE/state/ledger.json
+jq 'del(.attempts[0].title,.attempts[0].inputHash)' "$ledger" > "$FIXTURE/old"
+cp "$FIXTURE/old" "$ledger"
+invoke 2
+order api
+if reject other 2>/dev/null; then exit 1; fi
+cp "$FIXTURE/$run.status" "$FIXTURE/original-failure"
+jq '.status.terminalResult.status="succeeded"' "$FIXTURE/original-failure" > "$FIXTURE/$run.status"
+if reject "$run" 2>/dev/null; then exit 1; fi
+cp "$FIXTURE/original-failure" "$FIXTURE/$run.status"
+echo '.head.ref="1-work"' > "$FIXTURE/api-75.edit"
+if reject "$run" 2>/dev/null; then exit 1; fi
+rm "$FIXTURE/api-75.edit"
+cmp "$FIXTURE/old" "$ledger"
+reject "$run"
+reject "$run"
+order api
+jq -e --slurpfile l "$FIXTURE/old" '
+  .attempts[0].disposition=="rejected-failed" and .accepted=={} and
+  (del(.preserved,.attempts[0].disposition,.attempts[0].repairBase)|.attempts[0].open=true)==$l[0]
+' "$ledger" >/dev/null
+cp "$ledger" "$FIXTURE/preserved"
+
+# A second managed PR may also finish without a delivery receipt. Neither
+# campaign branch follows this failed run, even on an explicit rejection.
+touch "$FIXTURE/unconfirmed-api"
+invoke 2
+repair=$(jq -er '.attempts[1].runId' "$ledger")
+failedSha=$(git -C "$FIXTURE/api" rev-parse "$(cat "$FIXTURE/api-76.ref")")
+invoke 2
+grep -q 'requires explicit rejection' "$FIXTURE/stderr"
+cp "$ledger" "$FIXTURE/second-failure"
+cp "$FIXTURE/$repair.status" "$FIXTURE/repair-failure"
+jq '.status.terminalResult.context.incomplete=false' "$FIXTURE/repair-failure" > "$FIXTURE/$repair.status"
+if reject "$repair" 76 "$failedSha" 2>/dev/null; then exit 1; fi
+cp "$FIXTURE/repair-failure" "$FIXTURE/$repair.status"
+if reject "$repair" 2>/dev/null; then exit 1; fi
+for pr in 75 76; do
+  echo '.base.ref="release"' > "$FIXTURE/api-$pr.edit"
+  if reject "$repair" 76 "$failedSha" 2>/dev/null; then exit 1; fi
+  rm "$FIXTURE/api-$pr.edit"
+done
+cmp "$FIXTURE/second-failure" "$ledger"
+reject "$repair" 76 "$failedSha"
+cp "$ledger" "$FIXTURE/rejected"
+reject "$repair" 76 "$failedSha"
+reject "$run"
+cmp "$FIXTURE/rejected" "$ledger"
+order api,api
+jq -e --slurpfile before "$FIXTURE/preserved" --slurpfile failed "$FIXTURE/second-failure" '
+  del(.attempts[1])==$before[0] and
+  (.attempts[1] | .open==false and .disposition=="rejected-failed" and
+    .terminal==$failed[0].attempts[1].terminal and .title=="Haskell Responses SDK #5 — API, attempt 2")
+' "$ledger" >/dev/null
+[[ ! -e $FIXTURE/certifications ]]
+echo 'PASS repeated unconfirmed delivery requires fresh evidence and preserves the original repair PR and budget'
+
+touch "$FIXTURE/lost-cert"
+invoke 75
+order api,api,api
+[[ $(git -C "$FIXTURE/api" rev-parse HEAD) == "$sha" ]]
+echo '.base.ref="elsewhere"' > "$FIXTURE/api-75.edit"
+invoke 2
+order api,api,api
+rm "$FIXTURE/api-75.edit"
+
+# An absent tip, a different fast-forwardable ancestor, or a destination
+# already at the candidate must all abort the entire publication.
+bare=$FIXTURE/remotes/api.git
+base=$(jq -r .stages.api.base "$FIXTURE/config.json")
+candidate=$(jq -er '.attempts[2].delivery.headRevision' "$ledger")
+for dest in 1-work "$ref"; do
+  for drift in 0000000000000000000000000000000000000000 "$base" "$candidate"; do
+    printf 'update refs/heads/%s %s %s\n' "$dest" "$drift" "$sha" > "$FIXTURE/push-drift"
+    invoke 2
+    grep -q 'Unexpected campaign ref update' "$FIXTURE/stderr"
+    order api,api,api
+    [[ ! -e $FIXTURE/push-drift && $(git -C "$FIXTURE/api" rev-parse HEAD) == "$sha" ]]
+    jq -e '.accepted=={} and .attempts[2].open' "$ledger" >/dev/null
+    # Restore only if the failed push left the injected state intact.
+    git --git-dir="$bare" update-ref "refs/heads/$dest" "$sha" "$drift"
+    for target in 1-work "$ref"; do
+      [[ $(git --git-dir="$bare" rev-parse "refs/heads/$target") == "$sha" ]]
+    done
+  done
+done
+echo 'PASS atomic publication rejects missing or changed advertised tips for both destinations'
+
+# A checkout's own hook still receives the proposed transaction and can veto it.
+hook=$FIXTURE/api/.git/hooks/pre-push
+cat > "$hook" <<'HOOK'
+#!/usr/bin/env bash
+[[ $1 == origin ]] && cat > "$FIXTURE/proposed"
+exit 1
+HOOK
+chmod +x "$hook"
+invoke 2
+order api,api,api
+[[ $(wc -l < "$FIXTURE/proposed") == 2 ]]
+for dest in 1-work "$ref"; do
+  grep -Fxq "$candidate $candidate refs/heads/$dest $sha" "$FIXTURE/proposed"
+  [[ $(git --git-dir="$bare" rev-parse "refs/heads/$dest") == "$sha" ]]
+done
+rm "$hook"
+touch "$FIXTURE/interrupt-local-ff"
+invoke 78
+order api,api,api
+[[ $(git -C "$FIXTURE/api" rev-parse HEAD) == "$sha" ]]
+[[ $(git --git-dir="$FIXTURE/remotes/api.git" rev-parse "refs/heads/$ref") != "$sha" ]]
+invoke 0
+order api,api,api,client,demo
+new=$(git -C "$FIXTURE/api" rev-parse HEAD)
+[[ $new == "$candidate" && $new != "$sha" ]]
+[[ $(git --git-dir="$bare" rev-parse "refs/heads/$(cat "$FIXTURE/api-76.ref")") == "$failedSha" ]]
+for branch in 1-work "$ref" "$(cat "$FIXTURE/api-77.ref")"; do
+  [[ $(git --git-dir="$FIXTURE/remotes/api.git" rev-parse "refs/heads/$branch") == "$new" ]]
+done
+jq -e --arg old "$run" --arg sha "$new" '
+ .attempts[0].runId==$old and .attempts[0].terminal.status=="failed" and .attempts[0].open==false and
+ .attempts[2].title=="Haskell Responses SDK #5 — API, attempt 3" and .accepted.api.sha==$sha and
+ .accepted.api.runId!=.accepted.api.certificationRunId and .accepted.api.runId==.attempts[2].runId and
+ .attempts[3].title=="Haskell Responses SDK #5 — Client, attempt 1" and
+ .attempts[4].title=="Haskell Responses SDK #5 — Demo, attempt 1"' "$ledger" >/dev/null
+echo 'PASS explicit failure recovery, retained budgets, titles and atomic PR #75 / numbered branch handoff'
+
+fixture cert-failure
+touch "$FIXTURE/lost-cert"
+invoke 75
+cert=run-$(cat "$FIXTURE/certifications")
+sha=$(jq -r '.attempts[0].delivery.headRevision' "$FIXTURE/state/ledger.json")
+cp "$FIXTURE/$cert.status" "$FIXTURE/original-cert"
+jq '.status.terminalResult={status:"failed",reason:"missing_evidence"}' "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
+invoke 2
+cp "$FIXTURE/$cert.status" "$FIXTURE/recorded-failure"
+cp "$FIXTURE/original-cert" "$FIXTURE/$cert.status"
+invoke 2
+reject_cert() { "$launcher" --reject-failed "$cert" 75 "$sha" "$FIXTURE/config.json" "$FIXTURE/state"; }
+if reject_cert 2>/dev/null; then exit 1; fi
+cp "$FIXTURE/recorded-failure" "$FIXTURE/$cert.status"
+reject_cert
+reject_cert
+order api
+jq -e '.accepted=={} and (.attempts|length)==1 and
+  (.attempts[0]|.open==false and .disposition=="rejected-certification-failure" and
+  .terminal.status=="succeeded" and .certification.terminal.status=="failed")' "$FIXTURE/state/ledger.json" >/dev/null
+echo 'PASS failed certification cannot be revived by replacement evidence'

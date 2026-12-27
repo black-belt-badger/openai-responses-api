@@ -5,24 +5,42 @@ IFS=$'\n\t'
 here=$(cd "$(dirname "$0")" && pwd)
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
+jq -nf "$here/build.jq" | jq -e '
+  [.root|..|objects|select(.kind=="step" or .kind=="verifier").name] ==
+    ["required_tests","contract","failure"] and
+  (.root.children[1] | .kind=="par" and .join.kind=="all" and
+    all(.branches[]; .name as $role |
+      ([.inputBindings[].target[0]]|map(select(endswith("Brief"))))==[$role+"Brief"] and
+      [.writeBindings[]|[.value.node,.value.channel,.value.path[0],.target[0]]] ==
+        [[$role,"signal","verdict",$role+"Decision"],[$role,"out","report",$role+"Report"]])) and
+  ([.root|..|objects|select(.kind=="succeed")|.output.fields|keys] ==
+    [["contractDecision","contractReport","deliveryRunId","failureDecision","failureReport",
+      "headRevision","pinsJson","stage","tests"]])
+' >/dev/null
 sha=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
 pin=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
 pins=$(jq -nc --arg pin "$pin" '{api:$pin}')
 jq -n --arg sha "$sha" --arg pins "$pins" '{
-  runId:"example",status:{phase:"finished",terminalResult:{status:"succeeded",output:{
-    headRevision:$sha,stage:"client",pinsJson:$pins,
+  runId:"cert",status:{phase:"finished",terminalResult:{status:"succeeded",output:{
+    deliveryRunId:"example",headRevision:$sha,stage:"client",pinsJson:$pins,
     tests:[{name:"dependency-pins",verdict:"pass",report:"checked locks"},
            {name:"stack-test",verdict:"pass",report:"suite passed"}],
     contractDecision:"pass",contractReport:"contract report",
     failureDecision:"reject",failureReport:"regression at boundary"}}}}' > "$tmp/status"
-export_one() { "$here/export-receipt" "$tmp" example client "$sha" "$pins"; }
+export_one() { "$here/export-receipt" "$tmp" example cert client "$sha" "$pins" >/dev/null; }
 export_one < "$tmp/status"
-jq -e '[.reviews[].verdict]==["pass","reject"]' "$tmp/example.json" >/dev/null
+jq -e '.runId=="example" and .certificationRunId=="cert" and [.reviews[].verdict]==["pass","reject"]' "$tmp/example.json" >/dev/null
 for edit in '.runId="other"' '.status.phase="suspended"' '.status.terminalResult.output.headRevision="other"' \
+  '.status.terminalResult.output.deliveryRunId="other"' '.status.terminalResult.output.stage="api"' \
+  '.status.terminalResult.status="failed"' '.status.metadata.deliveryReceipt={}' \
+  '.status.terminalResult.output.tests[1]=.status.terminalResult.output.tests[0]' \
+  '.status.terminalResult.output.contractDecision="approved"' '.status.terminalResult.output.extra=true' \
   '.status.terminalResult.output.pinsJson="{}"' '.status.terminalResult.output.tests|=.[0:1]' \
   '.status.terminalResult.output.failureReport=" "' 'del(.status.terminalResult.output.contractDecision)'; do
   rm -f "$tmp/example.json"
   if jq "$edit" "$tmp/status" | export_one; then echo "Unexpected acceptance: $edit" >&2; exit 1; fi
   [[ ! -e $tmp/example.json ]]
 done
+if cat "$tmp/status" "$tmp/status" | export_one; then exit 1; fi
+if "$here/export-receipt" "$tmp" cert cert client "$sha" "$pins" < "$tmp/status"; then exit 1; fi
 echo 'PASS receipt identity, required results and both role-specific records'

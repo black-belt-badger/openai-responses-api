@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+# Shared checks for installation, the launcher and qualification.
+# The trusted boundary is the local ZeroShot CLI, the installed profiles, Git
+# and GitHub. Never import a status file or a worker-written approval.
+set -euo pipefail
+IFS=$'\n\t'
+die() { echo "$*" >&2; exit 1; }
+hold() { echo "Incomplete: $*" >&2; exit 2; }
+export GIT_NO_REPLACE_OBJECTS=1
+lock_state() {
+  [[ -z ${ZEROSHOT_BIN:-} ]] || die 'Use the local ZeroShot CLI without ZEROSHOT_BIN'
+  mkdir -p "$1"
+  state=$(realpath "$1")
+  exec 9>"$state/lock"
+  flock -n 9 || hold "another coordinator owns $state"
+  ledger=$state/ledger.json
+  mkdir -p "$state/evidence"
+}
+edit() { jq -e "$@" "$ledger" > "$state/new" && mv "$state/new" "$ledger"; }
+budget() { (( $(date +%s) < $(jq -r .deadline "$ledger") )) || hold 'time budget exhausted'; }
+update_attempt() {
+  edit --arg k "$key" --argjson data "$1" '(.attempts[]|select(.key==$k)) += $data'
+  last=$(jq -ec --arg k "$key" '.attempts[]|select(.key==$k)' "$ledger")
+}
+file_hash() { sha256sum "$1" | cut -d' ' -f1; }
+check_input() {
+  local digest
+  digest=$(file_hash "$state/$key.input.json")
+  jq -e --arg h "$digest" '(.inputHash // $h)==$h' <<<"$last" >/dev/null ||
+    hold "Changed input for $key"
+}
+managed_branch() {
+  local hash
+  hash=$(printf '%s' "$1" | sha256sum)
+  printf 'zeroshot/v2-%s\n' "${hash:0:20}"
+}
+check_origin() {
+  [[ $repository =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ &&
+     ( $origin == "https://github.com/$repository.git" || $origin == "git@github.com:$repository.git" ) &&
+     $(git -C "$cwd" remote get-url --all origin) == "$origin" &&
+     $(git -C "$cwd" remote get-url --push --all origin) == "$origin" ]] || die "Unexpected origin for $repository"
+}
+# Check the exact native success bindings at installation and again before
+# submitting, including a retry whose submission receipt never arrived.
+check_delivery_profile() {
+  local template
+  template=$(zeroshot template show software-change </dev/null 9>&-)
+  jq -se --argjson template "$template" '
+    def success: [..|objects|select(.kind=="succeed")];
+    length==1 and (.[0] |
+      .runtime.nodes.deliver.kind=="git_delivery" and
+      .runtime.nodes.acceptance.kind=="agent" and .runtime.nodes.code.kind=="agent" and
+      [.graph|..|objects|select(.name?=="deliver" and .kind=="verifier").worker]==["builtin.git-delivery.pr@2"] and
+      (.graph|success)==($template|success) and
+      [.graph|success[]|.output.fields|keys]==
+        [["headRevision","links","mode","outcome","pullRequestId","repository","targetBranch","version"]])
+  ' >/dev/null || die 'Install the canonical PR delivery profile'
+}
+check_certifier() {
+  local installed graph exe
+  installed=$(zeroshot profile show responses-certify-v1 9>&-)
+  graph=$(jq -c '.graph' <<<"$installed" | jq -cf "$profiles/build.jq")
+  exe=$(jq -er --argjson graph "$graph" '
+    select(.graph==$graph and (.runtime.nodes|keys)==["contract","failure","required_tests"]) |
+    .runtime.nodes | select(all(.contract,.failure; .kind=="agent" and (.sessionScope // "execution")=="execution")) |
+    .required_tests | select(.kind=="script" and (.command|length)==1) | .command[0]
+  ' <<<"$installed") || die 'Install the matching responses-certify-v1 profile'
+  [[ $exe == /* && -x $exe ]] && cmp -s "$profiles/required-tests" "$exe" ||
+    die 'Installed required-tests differs from launcher'
+}
+submit() {
+  local receipt
+  budget
+  receipt=$(zeroshot run --worktree --cwd "$1" --profile "$2" --title "$3" --submission-key "$4" \
+    --input "$state/$4.input.json" --detach 9>&-)
+  submitted=$(jq -ser 'select(length==1)|.[0].runId|strings|select(test("^[a-zA-Z0-9_-]+$"))' <<<"$receipt") ||
+    hold "No submission receipt for $4"
+}
+read_status() {
+  status=$(zeroshot status "$1" 9>&-)
+  jq -se --arg id "$1" 'length==1 and (.[0]|.runId==$id and .partId==.currentPartId)' <<<"$status" >/dev/null ||
+    hold "Wrong status receipt for $1"
+}
+observe() {
+  local phase
+  while :; do
+    budget
+    read_status "$1"
+    phase=$(jq -r .status.phase <<<"$status")
+    case $phase in
+      finished) return ;;
+      running|queued|starting|finalizing) sleep "$pollSeconds" 9>&- ;;
+      *) hold "$stage/$1 is $phase; inspect and resume" ;;
+    esac
+  done
+}
+check_source() {
+  jq -e --arg repo "$repository" --arg base "$attemptBase" '
+    .source.repository==$repo and .source.branch=="main" and .source.revision==$base
+  ' <<<"$status" >/dev/null || hold "Unexpected source, target or base for $run"
+}
+# The v2 receipt omits the head branch. Check it independently, even when
+# another branch in the same repository points to the exact same object.
+verify_pr() {
+  local id=$1 ref=$2 revision=$3 ancestor=$4 pr
+  [[ $id =~ ^[1-9][0-9]*$ && $revision =~ ^[a-f0-9]{40}$ && $ref != main ]] ||
+    hold 'Invalid PR identity'
+  git check-ref-format --branch "$ref" >/dev/null || hold 'Invalid PR branch'
+  pr=$(gh api --hostname github.com "repos/$repository/pulls/$id" 9>&-) || hold "Cannot read PR #$id"
+  jq -se --arg repo "$repository" --arg id "$id" --arg ref "$ref" --arg sha "$revision" '
+    length==1 and (.[0] | .number==($id|tonumber) and .state=="open" and .merged==false and .draft==false and
+      .html_url==("https://github.com/"+$repo+"/pull/"+$id) and
+      .base.repo.full_name==$repo and .base.ref=="main" and
+      .head.repo.full_name==$repo and .head.ref==$ref and .head.sha==$sha)
+  ' <<<"$pr" >/dev/null || hold "PR #$id does not match $repository $ref at $revision targeting main"
+  git -C "$cwd" fetch -q --no-tags origin "refs/heads/$ref" || hold "Cannot fetch PR #$id"
+  [[ $(git -C "$cwd" rev-parse FETCH_HEAD) == "$revision" ]] || hold "PR #$id changed while fetching"
+  git -C "$cwd" merge-base --is-ancestor "$ancestor" "$revision" || hold "Unrelated PR #$id history"
+}
+# Called only on a fresh status for the pinned delivery run.
+admit_delivery() {
+  check_source
+  delivery=$(jq -ec --arg repo "$repository" '
+    select(.status.phase=="finished" and .status.terminalResult.status=="succeeded" and
+           .status.metadata.deliveryReceipt==.status.terminalResult.output) |
+    .status.metadata.deliveryReceipt |
+    select(keys==["headRevision","links","mode","outcome","pullRequestId","repository","targetBranch","version"] and
+      .mode=="pr" and .outcome=="ready" and .version=="v2" and .repository==$repo and .targetBranch=="main" and
+      (.headRevision|test("^[0-9a-f]{40}$")) and (.pullRequestId|test("^[1-9][0-9]*$")) and
+      (.links|keys-["url","commitUrl"]==[]) and .links.url==("https://github.com/"+$repo+"/pull/"+.pullRequestId) and
+      ((.links|has("commitUrl")|not) or .links.commitUrl==("https://github.com/"+$repo+"/commit/"+.headRevision)))
+  ' <<<"$status") || hold "$run missing native PR delivery or inconsistent terminal output"
+  sha=$(jq -r .headRevision <<<"$delivery")
+  prId=$(jq -r .pullRequestId <<<"$delivery")
+  jq -e --argjson d "$delivery" --arg ref "$sourceBranch" '
+    (.delivery==null or .delivery==$d) and (.sourceBranch==null or .sourceBranch==$ref)
+  ' <<<"$last" >/dev/null || hold "Delivery changed for $run"
+  verify_pr "$prId" "$sourceBranch" "$sha" "$attemptBase"
+}
+# Use a private, persistent seed at the fetched commit. The host wrapper makes
+# its own managed worktree from this HEAD. Leave the issue branch untouched.
+candidate_checkout() {
+  local seed
+  candidate=$state/$key.candidate
+  if [[ ! -e $candidate ]]; then
+    seed=$(mktemp -d "$state/.seed.XXXXXXXX")
+    git init -q -b candidate "$seed"
+    git -C "$seed" remote add origin "$origin"
+    git -C "$seed" fetch -q --no-tags "$cwd" "$sha"
+    git -C "$seed" checkout -q -b review "$sha"
+    mv -T "$seed" "$candidate"
+  fi
+  [[ $(git -C "$candidate" rev-parse HEAD) == "$sha" && -z $(git -C "$candidate" status --porcelain) ]] ||
+    hold "Changed certification checkout for $run"
+}
+certify() {
+  local certKey=$key-certify input=$state/$key-certify.input.json digest
+  cert=$(jq -r '.certification.runId // empty' <<<"$last")
+  [[ $(jq -r .certification.terminal.status <<<"$last") != failed ]] ||
+    hold "Recorded certification failure for $cert"
+  if [[ -z $cert ]]; then
+    check_input
+    check_certifier
+    candidate_checkout
+    if [[ $(jq '.certification==null' <<<"$last") == true ]]; then
+      jq --arg id "$run" --arg stage "$stage" --arg sha "$sha" --arg pins "$originalPins" '{
+        task,deliveryRunId:$id,stage:$stage,headRevision:$sha,pinsJson:$pins,
+        contractBrief:"Verify public API, wire contracts, compatibility and pin handoff for this stage.",
+        failureBrief:"Exercise adverse inputs and failure recovery specific to this stage. Reproduce and report boundary defects."
+      }' "$state/$key.input.json" > "$input"
+      update_attempt "$(jq -n --arg key "$certKey" --arg title "$title (certification)" --arg hash "$(file_hash "$input")" \
+        '{certification:{key:$key,title:$title,inputHash:$hash}}')"
+    fi
+    digest=$(file_hash "$input")
+    jq -e --arg hash "$digest" --arg k "$certKey" '.certification|.inputHash==$hash and .key==$k' <<<"$last" >/dev/null ||
+      hold 'Changed certification intent'
+    submit "$candidate" responses-certify-v1 "$(jq -r .certification.title <<<"$last")" "$certKey"
+    cert=$submitted
+    update_attempt "$(jq -c --arg id "$cert" '{certification:(.certification+{runId:$id})}' <<<"$last")"
+  fi
+  [[ $cert != "$run" ]] || hold 'Delivery and certification require distinct runs'
+  observe "$cert"
+  update_attempt "$(jq -c --argjson t "$(jq -c .status.terminalResult <<<"$status")" \
+    '{certification:(.certification+{terminal:$t})}' <<<"$last")"
+  export_certification
+}
+export_certification() {
+  evidence=$("$profiles/export-receipt" "$state/evidence" "$run" "$cert" "$stage" "$sha" "$originalPins" <<<"$status") ||
+    hold "Missing or inconsistent native certification for $run/$cert"
+  jq -e --argjson result "$evidence" '.evidence==null or .evidence==$result' <<<"$last" >/dev/null ||
+    hold "Certification changed for $run/$cert"
+}
+passed() { jq -e 'all(.tests[],.reviews[]; .verdict=="pass")' <<<"$evidence" >/dev/null; }

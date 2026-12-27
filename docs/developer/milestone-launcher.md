@@ -1,61 +1,105 @@
 # Responses milestone launcher
 
-## Offline qualification
+`./run-responses-milestone CONFIG.json STATE-DIRECTORY` coordinates API, client and demo in order. It never merges a PR. Each attempt has two local ZeroShot runs.
 
-Run `tools/milestone/dry-run` from the repository root on Linux with Bash, Git, jq, flock and coreutils. The suite sets its own fake ZeroShot executable, restricts Git transport to local files, and creates three fresh working repositories and bare remotes per scenario. The printed temporary directory retains each scenario's config, stderr, submission trace, reviewer receipts and JSON ledger.
+1. `responses-reviewed-v1` implements, reviews and delivers a native PR to `main`. Its graph and runtime come unchanged from the base PR profile. On ZeroShot 17.6.2 the launcher requires the finished success output to equal `status.metadata.deliveryReceipt`. Both records must identify the same v2 ready PR, repository, target, ID, links and head SHA. The old graph added review fields to that output and finished with `delivery_unconfirmed` on [#75](https://github.com/black-belt-badger/openai-responses-api/pull/75).
+2. The launcher checks the live GitHub PR and fetches its branch. It starts `responses-certify-v1` from a private checkout of that exact object. This graph has no delivery node. A script tests a Git archive of the SHA. Separate contract and failure reviewers receive distinct briefs in fresh sessions. Each writes one report and one typed verdict signal. The graph binds the delivery run ID, SHA, stage and pins directly from its input.
 
-| Scenario | Expected result |
-| --- | --- |
-| handoff | API, client, demo succeed in order. A second invocation reuses the result. A new upstream API SHA invalidates all three approvals. All three are rebuilt with new pins. |
-| repair | A rejected API review is recorded. A new API attempt gets fresh approvals before the client starts. |
-| budget | Four rejected API attempts exhaust the configured budget. Exit 2; no downstream submissions. |
-| recovery | A lost submit receipt (fake exit 75) is recovered using the same submission key. A zero-exit suspended run and missing native delivery each exit 2. Restoring evidence completes the original run. |
-| interrupt | Terminating the polling coordinator leaves its run ID in the ledger. Missing evidence, stale SHA or pins, identical reviewer IDs and absent tests each block advancement. With valid receipts, restart finishes without resubmission. |
+The coordinator reads both runs through `zeroshot status`. It matches the certification run ID to the submitted intent and requires both named tests and both verdicts to pass. It exports the validated result to `STATE-DIRECTORY/evidence/DELIVERY_RUN_ID.json` atomically. Pre-existing files, worker summaries and CI status cannot approve a revision.
 
-## Operator contract for a future SDK run
+## Install from the reviewed launcher checkout
 
-`./run-responses-milestone CONFIG.json STATE-DIRECTORY` starts or resumes one milestone. Use a private, persistent state directory outside the checkouts. The exact config bytes are frozen by SHA-256. Keep that file and ledger together for resume. The exclusive lock allows one coordinator per ledger. Use dedicated checkouts and branches for this milestone.
+Use Linux with Bash, Git, jq, coreutils, flock, authenticated GitHub CLI access and the local ZeroShot 17.6.2 wrapper. The base profile must use native PR delivery and have separate acceptance and code agents. Check its credentials, provider policy, runtime and spend limits before authorizing any runs. The certification agents inherit those reviewer settings. Use Ruby with YAML, Stack 3.11.1, GHC 9.10.3 and cached dependencies for offline tests. Disable hosted SDK tests.
 
-Supply these JSON fields:
+On Daedalus use Expansion for managed worktrees, campaign data and private verification scratch. Run the following in a Bash shell from this checkout.
 
-- `task`: the frozen milestone instructions and pinned upstream evidence from [#5](https://github.com/black-belt-badger/openai-responses-api/issues/5).
-- `profile`: a reviewed local ZeroShot profile configured for PR delivery, offline acceptance and bounded model spend. It must export the independent test/reviewer receipts described below. An ordinary profile without that adapter will stop at the evidence gate.
-- `maxAttempts`, `maxSeconds`, `pollSeconds`: positive integers. Attempts are per stage across all repairs. The deadline covers the whole milestone, including pauses. These limits control submissions and observation; a detached worker needs its own runtime and cost limits.
-- `stages`: an object keyed by `api`, `client` and `demo`. Each has `cwd` (absolute checkout path), `repository` (owner/name), `origin` (exact remote URL), `branch` (dedicated numbered branch already linked through the issue's Development section), and `base` (full frozen commit SHA). On first entry, local and remote branch tips must equal the base and the checkout must be clean. The launcher checks out no branches, merges no PRs and never force-pushes. The delivery profile must publish the candidate to the configured branch.
-- The dry run emits a complete example config under each scenario directory. Its fake paths and profile are fixture values.
-
-The coordinator writes one immutable attempt input carrying the prior reviewed dependency SHAs and previous attempt evidence. Client and demo workers must pin those SHAs in their build manifests/lockfiles. The test gate for a real profile must verify the pins against the committed files and include the cross-repo integration suite before approving the demo. Local Git history, native PR delivery and the advertised remote branch identify the candidate.
-
-## Evidence and recovery
-
-The profile's trusted verifier adapter writes `STATE-DIRECTORY/evidence/RUN_ID.json` atomically, outside the implementation checkout. It obtains test results and decisions from separate verifier nodes. The coordinator validates the receipt contents; the reviewed profile is responsible for authenticating those sources. Each reviewer evaluates the exact SHA and pin set named by the receipt. Example shape:
-
-```json
-{
-  "runId": "RUN_ID",
-  "stage": "client",
-  "sha": "FULL_CANDIDATE_SHA",
-  "pins": {"api": "FULL_REVIEWED_API_SHA"},
-  "tests": [{"name": "stack test and dependency-pin check", "verdict": "pass", "report": "test report reference"}],
-  "reviews": [
-    {"role": "contract", "reviewer": "contract-node", "verdict": "pass", "report": "contract report reference"},
-    {"role": "failure", "reviewer": "failure-node", "verdict": "pass", "report": "failure-mode report reference"}
-  ]
-}
+```bash
+set -euo pipefail
+exp=/media/marek/Expansion
+uuid=414069df-c1f6-4a9b-bae1-b31591264236
+test "$(findmnt -rn -M "$exp" -o UUID)" = "$uuid"
+test "$(findmnt -rn -M "$HOME/.local/state/zeroshot-worktrees" -o UUID)" = "$uuid"
+export TMPDIR
+TMPDIR=$(mktemp -d "$exp/ZeroShot/tmp/responses-gate.XXXXXXXX")
+unset ZEROSHOT_BIN OPENAI_API_KEY OPENAI_RUN_LIVE
+tools/milestone/profile/install daedalus-default
+zeroshot profile show responses-reviewed-v1
+zeroshot profile show responses-certify-v1
 ```
 
-Record confirmed defects with regression evidence in the report. Use `reject` for a failed test or review. A delivered, rejected candidate returns to its stage for repair with the prior report in its new input. A native failed run, suspension, missing delivery or missing evidence makes the milestone incomplete. Inspect the ledger and provider state before resuming. Never invent receipts to unblock it.
+The installer replaces the two named local profiles, keeps the default and installs the content-addressed test step under `${XDG_DATA_HOME:-$HOME/.local/share}/responses-milestone`. Keep the same installed profiles during a campaign. For an isolated installation test use a separate home and verify the profile list first. Setting `ZEROSHOT_STATE_DIR` alone does not isolate profiles.
 
-Zero exit from the launcher means every stage has matching evidence and a currently advertised reviewed commit. Exit 2 means incomplete. Other nonzero codes indicate configuration, Git or runner errors. Restart with the identical command. A submission intent is journaled before invoking ZeroShot; retrying an ambiguous submission uses ZeroShot's original idempotency key. A known run ID is observed again. Passing a gate records approvals and acceptance together. Preserve old attempts when upstream changes invalidate downstream acceptance.
+## Offline checks and disposable review cases
 
-## Dedicated local profile
+```bash
+tools/milestone/profile/check-export
+tools/milestone/dry-run
+```
 
-Run `tools/milestone/profile/install` with ZeroShot 17.6.2 or a compatible version. It derives `responses-reviewed-v1` from the saved `daedalus-default` PR profile (or the base profile named as its argument), installs the test program outside the candidate checkout and registers the dedicated profile without changing the user default. The profile uses the base profile's reviewer models and credentials. Review the base profile's limits and authorized delivery settings before a real milestone.
+These CI checks use no provider or forge. The dry run restricts Git transport to local files. It retains the printed disposable repositories, generated worktrees, fake CLI and GitHub responses, ledgers and submission traces. It covers dependency invalidation, rejection and repair, exhaustion, suspension, both lost submit replies, interruption during polling and publication, mismatched terminal records, wrong PR identity even at the same SHA, and unrelated history. It also changes the upstream and profile between submission attempts, retries a first unconfirmed client delivery, recovers from consecutive unconfirmed API deliveries, and changes each destination just before Git advertises its refs.
 
-For this profile, the launcher supplies structured stage and pin inputs. After native delivery, the graph tests an archive of the exact delivered Git object and asks two separate, fresh verifier sessions for contract and failure-mode decisions about that revision. The test step requires Ruby with its standard YAML library, Stack, the pinned GHC toolchain and cached dependencies for offline use. It verifies sibling pins in the Stack configuration and lock, reruns Stack tests, rejects pending and empty Hspec runs and retains diagnostic output. A failed, skipped or unavailable test is a negative result. Review reports and signals are bound separately by the graph. The launcher's exporter reads the trusted CLI terminal result, checks the commit, stage, pins, both named tests and both review outputs, and atomically publishes the receipt. An existing worker-supplied receipt cannot substitute for missing native output.
+`tools/milestone/profile/qualify` is an optional operator check using **real reviewer sessions** on a disposable Haskell package. It runs all cases or accepts names from `pass skipped contract failure`. It uses the installed certification profile and replays its terminal data through the offline launcher fixture. The passing case must reach the client submission boundary. A pending Hspec example and either reviewer rejection must stop before it. This exercise uses simulated PR delivery and cannot qualify a real PR.
 
-### Qualifying a disposable change
+## Qualify an existing real PR
 
-Run `tools/milestone/profile/qualify` to exercise all four cases, or supply case names from `pass skipped contract failure`. Set `TMPDIR` to an appropriate scratch volume. This operator test uses real local ZeroShot reviewer sessions and a tiny disposable Haskell package. Each case takes the installed certification nodes and runtime, injects a committed disposable candidate at the post-delivery boundary and records its native status. The launcher then replays that status with a local bare remote standing in for PR delivery. Pass must accept the API revision and attempt client submission. Each negative case must record rejection and make zero client submissions. The probe intentionally stops the first downstream submission. No hosted PR, SDK task or hosted OpenAI integration test is part of qualification.
+Use a real successful local delivery to an open, non-draft, same-repository GitHub PR against `main`. Supply the native run ID, owner/repository, PR number, actual head branch, admitted source revision, reviewed head SHA, task file and a new private directory. The probe checks the same native records, GitHub endpoint, fetched history, production certification profile and verdicts as the coordinator. It uses the API stage with empty sibling pins for a standalone Haskell package. It never runs an implementation worker, pushes, or starts a downstream stage.
 
-Normal CI uses `tools/milestone/profile/check-export` and the existing fake-runner suite; it does not start reviewer agents. A terminal graph success indicates that evidence collection completed. The launcher inspects the individual decisions to determine whether the candidate passed.
+For example, the following pins identify the observed [Ariadne PR #42](https://github.com/black-belt-badger/ariadne/pull/42). From the installation shell, first check only delivery.
+
+```bash
+probe=$TMPDIR/ariadne-42
+printf '%s\n' 'Review the private PostgreSQL journal evaluation against the durable stream contract in Ariadne #38. Check the public API boundary and exercise adverse recovery cases with offline checks. Do not publish, edit or call hosted services.' > "$TMPDIR/review-task"
+args=(01a2af9a-6621-73d2-9aa0-5ed977667469 black-belt-badger/ariadne 42
+      issue-38-postgresql-journal 8374a93185ea926e3ca6351327d4ac2c1694d2cc
+      391cccd2210357526766bb5db63f09e40834cd4b "$TMPDIR/review-task" "$probe")
+tools/milestone/profile/qualify-pr --check-delivery "${args[@]}"
+```
+
+Only the following command submits the independent certification. Use it when the base profile's reviewer provider is authorized. On this host the default uses OpenAI. Leave this command to the coordinator when hosted calls are excluded.
+
+```bash
+tools/milestone/profile/qualify-pr "${args[@]}"
+```
+
+Require exit zero **and** `qualified: true` from the full command. Check the two IDs and four results in `$probe/ledger.json`. A changed PR or missing evidence stops qualification. Reuse the exact arguments and directory on interruption. The probe uses a one-day observation deadline. The delivery-only mode does not produce a qualification. The failed #75 run cannot be used as successful native evidence.
+
+## Campaign configuration and placement
+
+Use a private persistent state directory outside the three checkouts. Preserve the exact config bytes. A SHA-256 digest and exclusive ledger lock guard restart. Required JSON fields are
+
+- `task` with the frozen instructions and upstream evidence from [#5](https://github.com/black-belt-badger/openai-responses-api/issues/5).
+- `profile` set to `responses-reviewed-v1`. The launcher requires the paired certifier. It no longer accepts external file-only adapters.
+- Positive integers `maxAttempts` per stage, `maxSeconds` for the whole campaign including pauses, and `pollSeconds`. A detached worker also needs its own runtime and cost limits.
+- `stages` keyed by `api`, `client` and `demo`. Each requires `cwd` (absolute dedicated checkout), `repository` (owner/name), `origin` (matching GitHub HTTPS or SSH URL ending in `.git`), `branch` (numbered, Development-linked) and `base` (full frozen SHA). Use a clean checkout at the advertised branch tip. Initially both must equal the base.
+
+The numbered local branch must track `origin/main` so the managed wrapper targets main. Its **own** remote tip is checked separately. For ZeroShot 17.6.2 the generated PR head is `zeroshot/v2-` followed by the first 20 hex characters of SHA-256 of the run ID without a newline. A different branch at the same commit is rejected. GitHub must report the expected PR number, URL, open state, source and target repositories, head branch, SHA and base branch. The fetched head must descend from the attempt base.
+
+The launcher rechecks delivery before mapping an approved head. It uses an ordinary atomic Git push to fast-forward the numbered branch and any preserved PR branch together. Keep `tools/milestone/profile/hooks/pre-push` executable. For this push only, the hook checks every advertised old SHA and proposed update against the verified destinations. An absent, changed or skipped destination blocks the entire push. The checkout's existing pre-push hook still receives the updates and can veto them. After confirming the remote tips, the launcher fast-forwards the local checkout. A restart can finish this local step after an interrupted push. The native repair PR remains open. No force push or PR merge is used.
+
+The ledger journals immutable inputs, readable titles and separate opaque submission keys before launching. A lost reply reuses the same key, title, input and checkout. Before every delivery submission, including recovery, the launcher checks the upstream, the certifier and the delivery profile's success record and bindings against the native template. If these changed, restore the original settings and resume with the same ledger. Known IDs are observed again.
+
+A test or reviewer rejection is kept for the next repair. Client and demo inputs carry accepted upstream SHAs. The test step checks `stack.yaml` and `stack.yaml.lock` pins and rejects missing, empty, pending or failing Stack suites. Include the cross-repo integration suite in the demo tests. An upstream change invalidates downstream approvals. Exit 2 means incomplete. Other nonzero statuses can indicate a configuration, Git or CLI error.
+
+## Recover the existing #75 campaign
+
+Use the **new** launcher from the reviewed checkout with its adjacent `tools/milestone/profile` files. The older copy in the campaign directory predates the repair. Keep the existing config, state, inputs, reports and deadline. Do not recreate the campaign.
+
+After installation, the following operator command verifies the recorded failure against fresh native status, checks the live PR and synchronized branch tips, records one rejection, and exits without submitting anything.
+
+```bash
+campaign=/media/marek/Expansion/ZeroShot/responses-milestones/issue5-yNMgWXaE
+./run-responses-milestone --reject-failed 01a2b8c6-9411-7323-a5ba-15a1de505a99 75 \
+  9f07ac8363b06aa560194ce96799b97f0839ccff "$campaign/config.json" "$campaign/state"
+```
+
+This preserves #75 on `zeroshot/v2-83803d0e1505ea1c092f` and `40-responses-sdk-api` as the API repair destinations. Only the original API attempt for #75, recorded before the launcher stored titles and input hashes, can establish this mapping. The failed attempt stays charged. Its reports are repair input only. Repeating the rejection is harmless.
+
+For any new `delivery_unconfirmed` failure, including a first client or demo attempt, pass `--reject-failed` the **failed delivery run ID, its own managed PR number and its head SHA**. Leave both the clean numbered checkout and its remote branch at the attempt's starting revision. Any preserved PR must still point there too. The launcher verifies the recorded failure against native status, checks the live PRs and fetches their history. It records the failed PR as evidence only, without moving branches, creating a mapping or changing the deadline. The retry starts from the numbered branch and requires its own delivery and certification.
+
+For a terminal certification failure, the same option takes the certification ID and the **delivered** PR number and SHA after the launcher has recorded the failure.
+
+Only the outer coordinator should start or resume the SDK stages. The next normal invocation uses the original milestone ID and the title “Haskell Responses SDK #5 — API, attempt 2” if the original budgets still allow it.
+
+```bash
+./run-responses-milestone "$campaign/config.json" "$campaign/state"
+```
