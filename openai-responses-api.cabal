@@ -1,0 +1,52 @@
+cabal-version: 1.12
+
+-- This file has been generated from package.yaml by hpack version 0.39.6.
+--
+-- see: https://github.com/sol/hpack
+
+name:           openai-responses-api
+version:        0.1.0.0
+synopsis:       Wire types for text requests and response text extraction
+homepage:       https://github.com/black-belt-badger/openai-responses-api#readme
+bug-reports:    https://github.com/black-belt-badger/openai-responses-api/issues
+license:        MIT
+license-file:   LICENSE
+build-type:     Simple
+
+source-repository head
+  type: git
+  location: https://github.com/black-belt-badger/openai-responses-api
+
+library
+  exposed-modules:
+      OpenAI.Responses.API
+  other-modules:
+      Paths_openai_responses_api
+  hs-source-dirs:
+      src
+  ghc-options: -Wall -Werror
+  build-depends:
+      aeson
+    , base >=4.20 && <5
+    , text
+  default-language: Haskell2010
+
+test-suite openai-responses-api-spec
+  type: exitcode-stdio-1.0
+  main-is: Spec.hs
+  other-modules:
+      WireSpec
+      Paths_openai_responses_api
+  hs-source-dirs:
+      test
+  ghc-options: -Wall -Werror
+  build-tool-depends:
+      hspec-discover:hspec-discover
+  build-depends:
+      QuickCheck
+    , aeson
+    , base >=4.20 && <5
+    , hspec
+    , openai-responses-api
+    , text
+  default-language: Haskell2010
