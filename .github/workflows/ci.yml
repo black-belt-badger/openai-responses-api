@@ -18,3 +18,5 @@ jobs:
           cabal-update: false
       - run: stack --system-ghc test
       - run: git diff --exit-code -- openai-responses-api.cabal stack.yaml.lock
+      - name: Qualify milestone launcher with disposable Git remotes
+        run: tools/milestone/dry-run

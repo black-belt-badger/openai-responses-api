@@ -1,0 +1,58 @@
+#!/usr/bin/env bash
+# Test double for the subset of the local ZeroShot CLI used by the coordinator.
+set -euo pipefail
+IFS=$'\n\t'
+: "${FIXTURE:?fixture root required}"
+case "$1" in
+  run)
+    shift
+    while (($#)); do
+      case $1 in
+        --cwd) cwd=$2; shift 2 ;;
+        --submission-key) key=$2; shift 2 ;;
+        --input) input=$2; shift 2 ;;
+        --title|--profile) shift 2 ;;
+        --detach) shift ;;
+        *) exit 91 ;;
+      esac
+    done
+    stage=${cwd##*/}
+    # Do not accept a path outside the fixture even if called in error.
+    [[ $cwd == "$FIXTURE/$stage" && -f $FIXTURE/disposable && -d $FIXTURE/remotes/$stage.git ]]
+    id=run-$key
+    if [[ ! -f $FIXTURE/$id.status ]]; then
+      pins=$(jq -er '.task|split("\nRequired upstream commits: ")[1]|split("\n")[0]' "$input")
+      for upstream in $(jq -r 'keys[]' <<<"$pins"); do
+        expected=$(git --git-dir="$FIXTURE/remotes/$upstream.git" rev-parse refs/heads/1-work)
+        [[ $(jq -r --arg u "$upstream" '.[$u]' <<<"$pins") == "$expected" ]]
+      done
+      echo "$key" >> "$FIXTURE/submissions"
+      jq . <<<"$pins" > "$cwd/pins.json"
+      echo "$key" >> "$cwd/work"
+      git -C "$cwd" add work pins.json
+      git -C "$cwd" commit -qm "$key"
+      git -C "$cwd" push -q origin HEAD
+      sha=$(git -C "$cwd" rev-parse HEAD)
+      verdict=pass
+      if [[ $stage == api && ( -e $FIXTURE/reject-always || ( -e $FIXTURE/reject-once && $key == *-1 ) ) ]]; then verdict=reject; fi
+      jq -n --arg id "$id" --arg stage "$stage" --arg sha "$sha" --argjson pins "$pins" --arg v "$verdict" '{
+        runId:$id,stage:$stage,sha:$sha,pins:$pins,
+        tests:[{name:"fixture test",verdict:"pass",report:"synthetic check passed"}],
+        reviews:[{role:"contract",reviewer:"fixture-a",verdict:"pass",report:"synthetic contract report"},
+                 {role:"failure",reviewer:"fixture-b",verdict:$v,report:"synthetic failure review"}]
+      }' > "$FIXTURE/state/evidence/$id.json"
+      jq -n --arg id "$id" --arg stage "$stage" --arg sha "$sha" '{
+        runId:$id,status:{phase:"finished",terminalResult:{status:"succeeded"},
+        metadata:{deliveryReceipt:{mode:"pr",outcome:"ready",repository:("fixture/"+$stage),
+        headRevision:$sha,links:{url:("fixture://pr/"+$id)}}}}}' > "$FIXTURE/$id.status"
+      if [[ -f $FIXTURE/lost-receipt ]]; then rm "$FIXTURE/lost-receipt"; exit 75; fi
+    fi
+    jq -n --arg id "$id" '{runId:$id}' ;;
+  status)
+    status="$FIXTURE/$2.status"
+    if [[ -f $FIXTURE/pause ]]; then touch "$FIXTURE/observing"; jq '.status={phase:"running"}' "$status"
+    elif [[ -f $FIXTURE/suspended ]]; then jq '.status={phase:"suspended"}' "$status"
+    elif [[ -f $FIXTURE/missing-delivery ]]; then jq 'del(.status.metadata.deliveryReceipt)' "$status"
+    else cat "$status"; fi ;;
+  *) exit 91 ;;
+esac

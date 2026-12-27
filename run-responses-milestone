@@ -1,0 +1,159 @@
+#!/usr/bin/env bash
+# Coordinate three local ZeroShot runs. See docs/developer/milestone-launcher.md.
+set -euo pipefail
+IFS=$'\n\t'
+umask 077
+die() { echo "$*" >&2; exit 1; }
+hold() { echo "Incomplete: $*" >&2; exit 2; }
+[[ $# == 2 ]] || die 'Usage: ./run-responses-milestone CONFIG.json STATE-DIRECTORY'
+config=$(realpath "$1")
+mkdir -p "$2"
+state=$(realpath "$2")
+exec 9>"$state/lock"
+flock -n 9 || hold "another coordinator owns $state"
+ledger=$state/ledger.json
+runner=${ZEROSHOT_BIN:-zeroshot}
+stages=(api client demo)
+
+jq -e '
+  def posint: type=="number" and .>0 and floor==.;
+  def string1: type=="string" and length>0;
+  (.profile| string1) and (.task| string1) and (.maxAttempts|posint) and
+  (.maxSeconds|posint) and (.pollSeconds|posint) and
+  (.stages|keys==["api","client","demo"]) and
+  all(.stages[]; (.cwd|startswith("/")) and (.base|test("^[0-9a-f]{40}$")) and
+      (.branch|test("[0-9]")) and (.repository|string1) and (.origin|string1)) and
+  ([.stages[].cwd]|unique|length==3) and ([.stages[].origin]|unique|length==3)
+' "$config" >/dev/null || die 'Invalid milestone configuration'
+digest=$(sha256sum "$config" | cut -d' ' -f1)
+now() { date +%s; }
+if [[ ! -e $ledger ]]; then
+  jq -n --arg hash "$digest" --arg id "$(cat /proc/sys/kernel/random/uuid)" \
+    --argjson deadline "$(($(now)+$(jq -r .maxSeconds "$config")))" \
+    '{configHash:$hash,milestone:$id,deadline:$deadline,attempts:[],accepted:{}}' > "$state/new"
+  mv "$state/new" "$ledger"
+fi
+[[ $(jq -r .configHash "$ledger") == "$digest" ]] || die 'Configuration changed; use a new state directory'
+edit() { jq "$@" "$ledger" > "$state/new" && mv "$state/new" "$ledger"; }
+budget() { (( $(now) < $(jq -r .deadline "$ledger") )) || hold 'time budget exhausted'; }
+load_stage() {
+  local data
+  data=$(jq -c --arg s "$1" '.stages[$s]' "$config")
+  cwd=$(jq -r .cwd <<<"$data")
+  branch=$(jq -r .branch <<<"$data")
+  base=$(jq -r .base <<<"$data")
+  repository=$(jq -r .repository <<<"$data")
+  origin=$(jq -r .origin <<<"$data")
+  git -C "$cwd" check-ref-format --branch "$branch" >/dev/null
+  [[ $(git -C "$cwd" remote get-url origin) == "$origin" ]] || die "Unexpected origin for $1"
+  [[ $(git -C "$cwd" branch --show-current) == "$branch" ]] || die "Wrong checkout branch for $1"
+}
+remote_head() {
+  local ref
+  ref=$(git -C "$cwd" ls-remote --exit-code origin "refs/heads/$branch") || die "Cannot verify $branch on origin"
+  echo "${ref%%$'\t'*}"
+}
+# Verify every base before the first submission. Never rewrite a caller's checkout.
+for s in "${stages[@]}"; do
+  load_stage "$s"
+  if [[ $(jq --arg s "$s" '[.attempts[]|select(.stage==$s)]|length' "$ledger") == 0 ]]; then
+    [[ -z $(git -C "$cwd" status --porcelain) && $(git -C "$cwd" rev-parse HEAD) == "$base" && $(remote_head) == "$base" ]] || die "Dirty or mismatched initial base for $s"
+  fi
+done
+# Evidence files are emitted atomically by the trusted profile's review adapter.
+mkdir -p "$state/evidence"
+while :; do
+  pins='{}'
+  for stage in "${stages[@]}"; do
+    load_stage "$stage"
+    head=$(remote_head)
+    accepted=$(jq -r --arg s "$stage" '.accepted[$s].sha // empty' "$ledger")
+    if [[ -n $accepted && $head != "$accepted" ]]; then
+      edit --arg s "$stage" '
+        (["api","client","demo"]|index($s)) as $i |
+        delpaths(["api","client","demo"][$i:]|map(["accepted",.]))'
+      accepted=''
+    fi
+    if [[ -n $accepted ]]; then
+      pins=$(jq -c --arg s "$stage" --arg sha "$accepted" '.+{($s):$sha}' <<<"$pins")
+      continue
+    fi
+    budget
+    last=$(jq -c --arg s "$stage" '[.attempts[]|select(.stage==$s)]|last' "$ledger")
+    attempt=$(jq --arg s "$stage" '[.attempts[]|select(.stage==$s)]|length' "$ledger")
+    # Finish observing an in-flight run even if an upstream pin changed. Never
+    # launch a competing worker in its checkout. Its result will be superseded.
+    if [[ $(jq -r '.open // false' <<<"$last") != true ]]; then
+      (( attempt < $(jq -r .maxAttempts "$config") )) || hold "$stage attempt budget exhausted"
+      [[ -z $(git -C "$cwd" status --porcelain) && $(git -C "$cwd" rev-parse HEAD) == "$head" ]] || hold "Synchronize clean $stage checkout with origin/$branch"
+      git -C "$cwd" merge-base --is-ancestor "$base" "$head" || hold "$stage base history changed"
+      key="$(jq -r .milestone "$ledger")-$stage-$((attempt+1))"
+      jq -n --arg task "$(jq -r .task "$config")" --arg stage "$stage" --argjson pins "$pins" \
+        --arg path "$state/evidence" --argjson previous "$last" \
+        '{task:($task+"\nStage: "+$stage+"\nRequired upstream commits: "+($pins|tojson)+"\nReview evidence directory: "+$path+
+          (if $previous==null then "" else "\nPrevious attempt: "+($previous|tojson) end))}' > "$state/$key.input.json"
+      edit --arg s "$stage" --arg key "$key" --arg base "$head" --argjson pins "$pins" \
+        '.attempts += [{stage:$s,key:$key,base:$base,pins:$pins,open:true}]'
+      last=$(jq -c '.attempts[-1]' "$ledger")
+    fi
+    key=$(jq -r .key <<<"$last")
+    update_attempt() { edit --arg k "$key" --argjson data "$1" '(.attempts[]|select(.key==$k)) += $data'; }
+    run=$(jq -r '.runId // empty' <<<"$last")
+    if [[ -z $run ]]; then
+      receipt=$("$runner" run --cwd "$cwd" --profile "$(jq -r .profile "$config")" \
+        --title "$key" --submission-key "$key" --input "$state/$key.input.json" --detach 9>&-)
+      run=$(jq -er '.runId|strings|select(test("^[a-zA-Z0-9_-]+$"))' <<<"$receipt")
+      update_attempt "$(jq -n --arg id "$run" '{runId:$id}')"
+    fi
+    while :; do
+      budget
+      status=$("$runner" status "$run" 9>&-)
+      jq -e --arg r "$run" '.runId==$r' <<<"$status" >/dev/null || hold "Wrong status receipt for $run"
+      phase=$(jq -r .status.phase <<<"$status")
+      case $phase in
+        finished) break ;;
+        running|queued|starting|finalizing) sleep "$(jq -r .pollSeconds "$config")" 9>&- ;;
+        *) hold "$stage/$run is $phase; inspect and resume" ;;
+      esac
+    done
+    terminal=$(jq -c '.status.terminalResult' <<<"$status")
+    update_attempt "$(jq -n --argjson t "$terminal" '{terminal:$t}')"
+    if [[ $(jq -r .status <<<"$terminal") != succeeded ]]; then
+      hold "$stage/$run terminal result: $terminal"
+    fi
+    delivery=$(jq -ec --arg repo "$repository" '.status.metadata.deliveryReceipt |
+      select(.mode=="pr" and .outcome=="ready" and .repository==$repo and
+      (.headRevision|test("^[0-9a-f]{40}$")) and (.links.url|type=="string" and length>0))' <<<"$status") || hold "$run missing native PR delivery"
+    sha=$(jq -r .headRevision <<<"$delivery")
+    update_attempt "$(jq -n --argjson d "$delivery" '{delivery:$d}')"
+    [[ $(remote_head) == "$sha" ]] || hold "$run delivery SHA differs from origin/$branch"
+    # Verify the reviewed object is actually fetchable and extends the attempt base.
+    git -C "$cwd" fetch -q --no-tags origin "refs/heads/$branch"
+    [[ $(git -C "$cwd" rev-parse FETCH_HEAD) == "$sha" ]] || hold "Delivery changed while fetching $run"
+    git -C "$cwd" merge-base --is-ancestor "$(jq -r .base <<<"$last")" "$sha" || hold "Unrelated delivery history for $run"
+    evidence=$state/evidence/$run.json
+    [[ -f $evidence ]] || hold "Missing $evidence"
+    originalPins=$(jq -c .pins <<<"$last")
+    jq -e --arg run "$run" --arg sha "$sha" --arg stage "$stage" --argjson pins "$originalPins" '
+      def outcome: .=="pass" or .=="reject";
+      def present: type=="string" and length>0;
+      .runId==$run and .sha==$sha and .stage==$stage and .pins==$pins and
+      (.tests|type=="array" and length>0 and all(.[]; (.name|present) and (.verdict|outcome) and (.report|present))) and
+      (.reviews|type=="array" and length==2 and (map(.role)|sort)==["contract","failure"] and
+      (map(.reviewer)|unique|length)==2 and all(.[]; (.reviewer|present) and (.report|present) and (.verdict|outcome)))
+    ' "$evidence" >/dev/null || hold "Invalid or stale evidence in $evidence"
+    if ! jq -e 'all(.tests[],.reviews[]; .verdict=="pass")' "$evidence" >/dev/null || [[ $pins != "$originalPins" ]]; then
+      update_attempt "$(jq -c '{evidence:.,open:false,disposition:"repair-or-repin"}' "$evidence")"
+      break
+    fi
+    edit --arg k "$key" --arg s "$stage" --arg sha "$sha" --arg run "$run" --slurpfile e "$evidence" '
+      (.attempts[]|select(.key==$k)) += {evidence:$e[0],open:false,disposition:"accepted"} |
+      .accepted[$s]={sha:$sha,runId:$run}'
+    # Rescan upstream branches before admitting the next stage.
+    break
+  done
+  if [[ $stage == demo && -n $accepted ]]; then
+    jq '{milestone,accepted}' "$ledger"
+    exit 0
+  fi
+done
