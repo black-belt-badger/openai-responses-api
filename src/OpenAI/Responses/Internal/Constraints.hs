@@ -3,11 +3,15 @@
 -- | Cross-field rules and request constraints on shared wire types.
 module OpenAI.Responses.Internal.Constraints
   ( lineage, streamingOptions, mcpEndpoint, itemReference, audioFormat
+  , identifierField, tunnelField, base64Field, mapBounds
   , videoSource, videoMetadata, videoOutput, inlineMedia
   ) where
 
 import Control.Monad (unless, when)
 import Data.Aeson (Key, Object, Value(..), (.:))
+import qualified Data.Aeson.Key as Key
+import qualified Data.ByteString.Base64 as Base64
+import qualified Data.Text.Encoding as TE
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser)
 import Data.Char (isAscii, isAlphaNum)
@@ -15,6 +19,30 @@ import Data.Foldable (toList)
 import Data.List (nub)
 import qualified Data.Text as T
 import OpenAI.Responses.Internal.Wire (check, forbid, tagOf)
+
+-- Non-string and absent values are handled by the enclosing field decoder.
+textField :: Object -> Key -> (T.Text -> Bool) -> Parser ()
+textField o key predicate = case KM.lookup key o of
+  Just (String value) -> check (predicate value) ("invalid " ++ T.unpack (Key.toText key))
+  _ -> pure ()
+
+identifierField :: Object -> Key -> Parser ()
+identifierField o key = textField o key $ T.all $ \c ->
+  isAscii c && (isAlphaNum c || c `elem` ("_.-" :: String))
+
+tunnelField :: Object -> Key -> Parser ()
+tunnelField o key = textField o key $ \value -> case T.stripPrefix "tunnel_" value of
+  Just suffix -> T.length suffix == 32 && T.all lowerOrDigit suffix
+  Nothing -> False
+  where lowerOrDigit c = ('a' <= c && c <= 'z') || ('0' <= c && c <= '9')
+
+base64Field :: Object -> Key -> Parser ()
+base64Field o key = textField o key $ either (const False) (const True) . Base64.decode . TE.encodeUtf8
+
+mapBounds :: Int -> Int -> Object -> Parser ()
+mapBounds count keyLength o =
+  check (KM.size o <= count && all ((<= keyLength) . T.length . Key.toText) (KM.keys o))
+    "attribute map exceeds the maximum count or key length"
 
 supplied :: Object -> Key -> Bool
 supplied o key = case KM.lookup key o of

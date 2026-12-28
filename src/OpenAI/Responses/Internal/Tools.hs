@@ -23,6 +23,9 @@ module OpenAI.Responses.Internal.Tools
   , CompoundFilterType(..)
   , CompoundFilterFiltersElement(..)
   , CompoundFilter(..)
+  , RequestCompoundFilterType(..)
+  , RequestCompoundFilterFiltersElement(..)
+  , RequestCompoundFilter(..)
   , ComputerEnvironment(..)
   , ComputerTool(..)
   , mkComputerTool
@@ -51,7 +54,10 @@ module OpenAI.Responses.Internal.Tools
   , EmptyModelParam
   , FileSearchTool(..)
   , mkFileSearchTool
+  , RequestFileSearchTool(..)
+  , mkRequestFileSearchTool
   , Filters(..)
+  , RequestFilters(..)
   , FunctionShellToolParamEnvironmentValue(..)
   , FunctionShellToolParam(..)
   , mkFunctionShellToolParam
@@ -445,6 +451,55 @@ instance FromJSON CompoundFilter where
     CompoundFilter <$> o .: "type"
       <*> o .: "filters"
 
+data RequestCompoundFilterType = RequestCompoundFilterTypeAnd
+  | RequestCompoundFilterTypeOr deriving (Eq, Show)
+instance ToJSON RequestCompoundFilterType where
+  toJSON x = String $ case x of
+    RequestCompoundFilterTypeAnd -> "and"
+    RequestCompoundFilterTypeOr -> "or"
+instance FromJSON RequestCompoundFilterType where
+  parseJSON = withText "RequestCompoundFilterType" $ \x -> case x of
+    "and" -> pure RequestCompoundFilterTypeAnd
+    "or" -> pure RequestCompoundFilterTypeOr
+    _ -> fail "invalid RequestCompoundFilterType"
+
+data RequestCompoundFilterFiltersElement = RequestCompoundFilterFiltersElementComparisonFilter ComparisonFilter
+  | RequestCompoundFilterFiltersElementCompoundFilter RequestCompoundFilter deriving (Eq, Show)
+instance ToJSON RequestCompoundFilterFiltersElement where
+  toJSON x = case x of
+    RequestCompoundFilterFiltersElementComparisonFilter y -> toJSON y
+    RequestCompoundFilterFiltersElementCompoundFilter y -> toJSON y
+instance FromJSON RequestCompoundFilterFiltersElement where
+  parseJSON x = withObject "RequestCompoundFilterFiltersElement" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "eq" -> RequestCompoundFilterFiltersElementComparisonFilter <$> parseJSON x
+      "ne" -> RequestCompoundFilterFiltersElementComparisonFilter <$> parseJSON x
+      "gt" -> RequestCompoundFilterFiltersElementComparisonFilter <$> parseJSON x
+      "gte" -> RequestCompoundFilterFiltersElementComparisonFilter <$> parseJSON x
+      "lt" -> RequestCompoundFilterFiltersElementComparisonFilter <$> parseJSON x
+      "lte" -> RequestCompoundFilterFiltersElementComparisonFilter <$> parseJSON x
+      "in" -> RequestCompoundFilterFiltersElementComparisonFilter <$> parseJSON x
+      "nin" -> RequestCompoundFilterFiltersElementComparisonFilter <$> parseJSON x
+      "and" -> RequestCompoundFilterFiltersElementCompoundFilter <$> parseJSON x
+      "or" -> RequestCompoundFilterFiltersElementCompoundFilter <$> parseJSON x
+      _ -> fail "unrecognized RequestCompoundFilterFiltersElement") x
+
+data RequestCompoundFilter = RequestCompoundFilter
+  { requestCompoundFilterType :: RequestCompoundFilterType
+  , requestCompoundFilterFilters :: [RequestCompoundFilterFiltersElement]
+  } deriving (Eq, Show)
+instance ToJSON RequestCompoundFilter where
+  toJSON x = build mempty
+    [ required "type" (requestCompoundFilterType x)
+    , required "filters" (requestCompoundFilterFilters x)
+    ]
+instance FromJSON RequestCompoundFilter where
+  parseJSON = withObject "RequestCompoundFilter" $ \o -> do
+    closed o ["type", "filters"]
+    RequestCompoundFilter <$> o .: "type"
+      <*> o .: "filters"
+
 data ComputerEnvironment = ComputerEnvironmentWindows
   | ComputerEnvironmentMac
   | ComputerEnvironmentLinux
@@ -774,6 +829,33 @@ instance FromJSON FileSearchTool where
 mkFileSearchTool :: [Text] -> FileSearchTool
 mkFileSearchTool v1 = FileSearchTool v1 Omitted Omitted Omitted mempty
 
+data RequestFileSearchTool = RequestFileSearchTool
+  { requestFileSearchToolVectorStoreIds :: [Text]
+  , requestFileSearchToolMaxNumResults :: Optional Integer
+  , requestFileSearchToolRankingOptions :: Optional RankingOptions
+  , requestFileSearchToolFilters :: Optional (Maybe RequestFilters)
+  , requestFileSearchToolExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON RequestFileSearchTool where
+  toJSON x = build (requestFileSearchToolExtra x)
+    [ required "type" ("file_search" :: Text)
+    , required "vector_store_ids" (requestFileSearchToolVectorStoreIds x)
+    , optional "max_num_results" (requestFileSearchToolMaxNumResults x)
+    , optional "ranking_options" (requestFileSearchToolRankingOptions x)
+    , optional "filters" (requestFileSearchToolFilters x)
+    ]
+instance FromJSON RequestFileSearchTool where
+  parseJSON = withObject "RequestFileSearchTool" $ \o -> do
+    literal o "type" "file_search"
+    RequestFileSearchTool <$> o .: "vector_store_ids"
+      <*> field o "max_num_results"
+      <*> field o "ranking_options"
+      <*> field o "filters"
+      <*> pure (extras o ["type", "vector_store_ids", "max_num_results", "ranking_options", "filters"])
+
+mkRequestFileSearchTool :: [Text] -> RequestFileSearchTool
+mkRequestFileSearchTool v1 = RequestFileSearchTool v1 Omitted Omitted Omitted mempty
+
 data Filters = FiltersComparisonFilter ComparisonFilter
   | FiltersCompoundFilter CompoundFilter
   | UnknownFilters Object deriving (Eq, Show)
@@ -797,6 +879,28 @@ instance FromJSON Filters where
       "and" -> FiltersCompoundFilter <$> parseJSON x
       "or" -> FiltersCompoundFilter <$> parseJSON x
       _ -> pure (UnknownFilters o)) x
+
+data RequestFilters = RequestFiltersComparisonFilter ComparisonFilter
+  | RequestFiltersCompoundFilter RequestCompoundFilter deriving (Eq, Show)
+instance ToJSON RequestFilters where
+  toJSON x = case x of
+    RequestFiltersComparisonFilter y -> toJSON y
+    RequestFiltersCompoundFilter y -> toJSON y
+instance FromJSON RequestFilters where
+  parseJSON x = withObject "RequestFilters" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "eq" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "ne" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "gt" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "gte" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "lt" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "lte" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "in" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "nin" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "and" -> RequestFiltersCompoundFilter <$> parseJSON x
+      "or" -> RequestFiltersCompoundFilter <$> parseJSON x
+      _ -> fail "unrecognized RequestFilters") x
 
 data FunctionShellToolParamEnvironmentValue = FunctionShellToolParamEnvironmentValueContainerAuto ContainerAutoParam
   | FunctionShellToolParamEnvironmentValueLocal LocalEnvironmentParam
@@ -1342,6 +1446,7 @@ instance ToJSON MCPTool where
 instance FromJSON MCPTool where
   parseJSON = withObject "MCPTool" $ \o -> do
     literal o "type" "mcp"
+    Constraints.tunnelField o "tunnel_id"
     limits o "allowed_callers" (Just (1)) Nothing False
     MCPTool <$> o .: "server_label"
       <*> field o "server_url"
@@ -1536,7 +1641,7 @@ instance FromJSON ReasoningEffortEnum where
     _ -> fail "invalid ReasoningEffortEnum"
 
 data ResponseContextTool = ResponseContextToolFunction FunctionTool
-  | ResponseContextToolFileSearch FileSearchTool
+  | ResponseContextToolFileSearch RequestFileSearchTool
   | ResponseContextToolComputer ComputerTool
   | ResponseContextToolComputerUsePreview ComputerUsePreviewTool
   | ResponseContextToolWebSearchTool WebSearchTool
@@ -1883,7 +1988,7 @@ instance FromJSON Tool where
       _ -> pure (UnknownTool o)) x
 
 data RequestTool = RequestToolFunction FunctionTool
-  | RequestToolFileSearch FileSearchTool
+  | RequestToolFileSearch RequestFileSearchTool
   | RequestToolComputer ComputerTool
   | RequestToolComputerUsePreview ComputerUsePreviewTool
   | RequestToolWebSearchTool WebSearchTool

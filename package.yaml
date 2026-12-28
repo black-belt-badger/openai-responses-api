@@ -15,6 +15,7 @@ library:
     - OpenAI.Responses.HTTP
   dependencies:
     - aeson
+    - base64-bytestring
     - scientific
     - text
 tests:

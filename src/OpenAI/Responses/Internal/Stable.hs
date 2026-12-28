@@ -592,8 +592,9 @@ instance FromJSON ResponseContentPartBufferAppendEvent where
   parseJSON = withObject "ResponseContentPartBufferAppendEvent" $ \o -> do
     literal o "type" "content_part_buffer.append"
     limits o "buffer_id" (Just (1)) (Just (32)) False
-    validLane o
+    Constraints.identifierField o "stream_id"
     limits o "stream_id" (Just (1)) (Just (256)) False
+    Constraints.base64Field o "data"
     limits o "data" (Just (1)) Nothing False
     closed o ["type", "buffer_id", "stream_id", "data"]
     ResponseContentPartBufferAppendEvent <$> o .: "buffer_id"
@@ -644,7 +645,7 @@ instance FromJSON ResponseContentPartBufferCreateEvent where
   parseJSON = withObject "ResponseContentPartBufferCreateEvent" $ \o -> do
     literal o "type" "content_part_buffer.create"
     limits o "buffer_id" (Just (1)) (Just (32)) False
-    validLane o
+    Constraints.identifierField o "stream_id"
     limits o "stream_id" (Just (1)) (Just (256)) False
     closed o ["type", "buffer_id", "stream_id", "content"]
     ResponseContentPartBufferCreateEvent <$> o .: "buffer_id"
@@ -696,7 +697,7 @@ instance FromJSON ResponseContentPartBufferDeleteEvent where
   parseJSON = withObject "ResponseContentPartBufferDeleteEvent" $ \o -> do
     literal o "type" "content_part_buffer.delete"
     limits o "buffer_id" (Just (1)) (Just (32)) False
-    validLane o
+    Constraints.identifierField o "stream_id"
     limits o "stream_id" (Just (1)) (Just (256)) False
     closed o ["type", "buffer_id", "stream_id"]
     ResponseContentPartBufferDeleteEvent <$> o .: "buffer_id"
@@ -2889,7 +2890,7 @@ instance FromJSON ResponsesClientEventResponseCreate where
     Constraints.lineage o
     forbid o ["stream", "background", "background_options", "stream_options"]
     literal o "type" "response.create"
-    validLane o
+    Constraints.identifierField o "stream_id"
     limits o "stream_id" (Just (1)) (Just (256)) False
     limits o "top_logprobs" (Just (0)) (Just (20)) False
     limits o "temperature" (Just (0)) (Just (2)) False

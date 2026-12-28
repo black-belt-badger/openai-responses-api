@@ -184,6 +184,7 @@ module OpenAI.Responses.Internal.Outputs
   , ToolSearchOutput(..)
   , mkToolSearchOutput
   , VectorStoreFileAttributesValueEntry(..)
+  , VectorStoreFileAttributesValue(..)
   , VectorStoreFileAttributes
   , VideoAudio(..)
   , mkVideoAudio
@@ -783,7 +784,7 @@ instance FromJSON ConfigurationToolDefinition where
       _ -> pure (UnknownConfigurationToolDefinition o)) x
 
 data RequestConfigurationToolDefinition = RequestConfigurationToolDefinitionFunction FunctionToolParam
-  | RequestConfigurationToolDefinitionFileSearch FileSearchTool
+  | RequestConfigurationToolDefinitionFileSearch RequestFileSearchTool
   | RequestConfigurationToolDefinitionComputer ComputerTool
   | RequestConfigurationToolDefinitionComputerUsePreview ComputerUsePreviewTool
   | RequestConfigurationToolDefinitionWebSearchTool WebSearchTool
@@ -2624,7 +2625,7 @@ instance FromJSON ReplayTool where
       _ -> pure (UnknownReplayTool o)) x
 
 data RequestReplayTool = RequestReplayToolFunction FunctionTool
-  | RequestReplayToolFileSearch FileSearchTool
+  | RequestReplayToolFileSearch RequestFileSearchTool
   | RequestReplayToolComputer ComputerTool
   | RequestReplayToolComputerUsePreview ComputerUsePreviewTool
   | RequestReplayToolWebSearchTool WebSearchTool
@@ -2931,7 +2932,15 @@ instance FromJSON VectorStoreFileAttributesValueEntry where
     <|> VectorStoreFileAttributesValueEntryNumber <$> parseJSON x
     <|> VectorStoreFileAttributesValueEntryBool <$> parseJSON x
 
-type VectorStoreFileAttributes = Maybe (KeyMap VectorStoreFileAttributesValueEntry)
+newtype VectorStoreFileAttributesValue = VectorStoreFileAttributesValue (KeyMap VectorStoreFileAttributesValueEntry) deriving (Eq, Show)
+instance FromJSON VectorStoreFileAttributesValue where
+  parseJSON = withObject "VectorStoreFileAttributes" $ \o -> do
+    Constraints.mapBounds 16 64 o
+    VectorStoreFileAttributesValue <$> parseJSON (Object o)
+instance ToJSON VectorStoreFileAttributesValue where
+  toJSON (VectorStoreFileAttributesValue entries) = toJSON entries
+
+type VectorStoreFileAttributes = Maybe VectorStoreFileAttributesValue
 
 data VideoAudio = VideoAudio
   { videoAudioStartSeconds :: Scientific

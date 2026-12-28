@@ -2035,6 +2035,7 @@ instance ToJSON ToolSearchOutputFunctionToolParam where
     ]
 instance FromJSON ToolSearchOutputFunctionToolParam where
   parseJSON = withObject "ToolSearchOutputFunctionToolParam" $ \o -> do
+    Constraints.identifierField o "name"
     limits o "name" (Just (1)) (Just (128)) False
     literal o "type" "function"
     limits o "allowed_callers" (Just (1)) Nothing False
@@ -2123,7 +2124,7 @@ mkToolSearchOutputNamespaceToolParam :: Text -> Text -> NonEmpty ToolSearchOutpu
 mkToolSearchOutputNamespaceToolParam v1 v2 v3 = ToolSearchOutputNamespaceToolParam v1 v2 v3 mempty
 
 data ToolSearchOutputTool = ToolSearchOutputToolFunction FunctionTool
-  | ToolSearchOutputToolFileSearch FileSearchTool
+  | ToolSearchOutputToolFileSearch RequestFileSearchTool
   | ToolSearchOutputToolComputer ComputerTool
   | ToolSearchOutputToolComputerUsePreview ComputerUsePreviewTool
   | ToolSearchOutputToolWebSearchTool WebSearchTool

@@ -26,6 +26,7 @@ OPERATIONS = {
 # outgoing configuration entries, replay parts and their annotations closed.
 # The concrete payloads and the stable/beta implementations stay shared.
 REQUEST_TYPES = {
+    "FileSearchTool", "Filters", "CompoundFilter",
     "OutputMessageContent", "OutputTextContent", "Annotation",
     "ToolsArray", "Tool", "ReplayTool", "ConfigurationToolUpdate",
     "ReplaceToolUpdateParam", "IncrementalToolUpdateParam", "ConfigurationToolEntry",
@@ -205,8 +206,12 @@ def bounds(low, high):
 
 def restrictions(prop, node):
     value = non_null(node)
-    if value.get("pattern") == "^[A-Za-z0-9_.-]+$":
-        yield "validLane o"
+    if value.get("pattern") in ("^[A-Za-z0-9_.-]+$", '^(?![\\s\\S]*[\\r\\n])[a-zA-Z0-9_.-]+$'):
+        yield f'Constraints.identifierField o "{prop}"'
+    if value.get("pattern") == "^tunnel_[a-z0-9]{32}$":
+        yield f'Constraints.tunnelField o "{prop}"'
+    if value.get("format") == "byte":
+        yield f'Constraints.base64Field o "{prop}"'
     low = next((value[k] for k in ("minimum", "exclusiveMinimum", "minLength", "minItems") if k in value), None)
     high = next((value[k] for k in ("maximum", "maxLength", "maxItems") if k in value), None)
     if low is not None or high is not None:
@@ -268,6 +273,21 @@ class Generator:
         return {prop["const"]} if "const" in prop else set(prop["enum"])
 
     def generate(self, name, node, closed_variants=False):
+        if name == "VectorStoreFileAttributes":
+            shape = non_null(node)
+            entry = self.shape(name + "ValueEntry", shape["additionalProperties"])
+            maximum = shape["maxProperties"]
+            key_limit = shape["propertyNames"]["maxLength"]
+            self.emit(name + "Value", "\n".join([
+                f"newtype {name}Value = {name}Value (KeyMap {entry}) deriving (Eq, Show)",
+                f"instance FromJSON {name}Value where",
+                f'  parseJSON = withObject "{name}" $ \\o -> do',
+                f"    Constraints.mapBounds {maximum} {key_limit} o",
+                f"    {name}Value <$> parseJSON (Object o)",
+                f"instance ToJSON {name}Value where",
+                f"  toJSON ({name}Value entries) = toJSON entries"]))
+            self.emit(name, f"type {name} = Maybe {name}Value", False)
+            return
         result = self.shape(name, node, closed_variants)
         if result != name:
             self.emit(name, f"type {name} = {result}", False)
@@ -606,6 +626,8 @@ class Generator:
             else:
                 option = ctor + "Param" if base == "InjectToolResult" else f"{name}Option{i}"
                 typ = self.shape(option, v, closed_variants)
+            if typ == "FileSearchTool" and base in ("ResponseContextTool", "ToolSearchOutputTool"):
+                typ = "RequestFileSearchTool"
             if typ == "NamespaceToolParam" and base in ("Tool", "ReplayTool", "ConfigurationToolDefinition"):
                 typ = "ReturnedNamespace"
             if "not" in variant and base != "ReturnedInstruction":
