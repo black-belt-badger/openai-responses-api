@@ -9,6 +9,8 @@ import Data.Aeson.Types (Pair)
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as B
 import Data.Either (isLeft)
+import Data.List (isInfixOf)
+import Data.Maybe (isNothing)
 import qualified Data.Text as T
 import qualified OpenAI.Responses as R
 import qualified OpenAI.Responses.API as Legacy
@@ -20,12 +22,20 @@ accepts value = case fromJSON @a value of
   Error _ -> False
 
 sixRoutes :: [Pair] -> [Bool]
-sixRoutes fields =
-  [ accepts @R.CreateResponse http, accepts @R.BetaCreateResponse http
-  , accepts @R.ResponsesClientEvent socket, accepts @R.BetaResponsesClientEvent socket
-  , accepts @R.CompactResponseMethodPublicBody compact, accepts @R.BetaCompactResponseMethodPublicBody compact
+sixRoutes = map isNothing . sixRouteErrors
+
+sixRouteErrors :: [Pair] -> [Maybe String]
+sixRouteErrors fields =
+  [ decodeError @R.CreateResponse http, decodeError @R.BetaCreateResponse http
+  , decodeError @R.ResponsesClientEvent socket, decodeError @R.BetaResponsesClientEvent socket
+  , decodeError @R.CompactResponseMethodPublicBody compact
+  , decodeError @R.BetaCompactResponseMethodPublicBody compact
   ]
   where
+    decodeError :: forall a. FromJSON a => Value -> Maybe String
+    decodeError value = case fromJSON @a value of
+      Success _ -> Nothing
+      Error message -> Just message
     http = object fields
     socket = object (("type" .= String "response.create") : fields)
     compact = object (("model" .= String "fixture") : fields)
@@ -285,14 +295,19 @@ spec = do
         removeServer = update "remove" [mcp "catalog" []]
         hosted key = update key [object ["definition" .= object
           ["type" .= String "video_read", "execution" .= String "server"]]]
-        restore label fields = update "add" [object ["reference" .= mcp label fields]]
+        reference label fields = object ["reference" .= mcp label fields]
+        method name = reference "catalog" ["name" .= String name]
+        restore label fields = update "add" [reference label fields]
         restoreServer = restore "catalog" []
-        restoreMethod name = restore "catalog" ["name" .= String name]
+        restoreMethod name = update "add" [method name]
         names = [String "lookup", String "search"]
         exemption = "require_approval" .= object ["never" .= object ["tool_names" .= [String "search"]]]
-        request fields changes = sixRoutes ["tools" .= [server fields], "input" .= changes]
+        request fields changes = ["tools" .= [server fields], "input" .= changes]
         checkChanges fields changes expected =
-          request fields changes `shouldBe` replicate 6 expected
+          sixRoutes (request fields changes) `shouldBe` replicate 6 expected
+        checkHandoff fields changes =
+          map (maybe False (isInfixOf "hosted video_read cannot use a client-handoff tool"))
+            (sixRouteErrors (request fields changes)) `shouldBe` replicate 6 True
     let allowed = ["allowed_tools" .= names, exemption]
     checkChanges allowed [removeSearch, hosted "add"] False
     checkChanges allowed [removeLookup, hosted "add"] True
@@ -355,6 +370,27 @@ spec = do
     checkChanges approvalRequired [restoreMethod "lookup", replayTools [noApproval], hosted "add"] True
     checkChanges [noApproval]
       [restoreMethod "lookup", replayTools approvalRequired, removeServer, restoreMethod "lookup", hosted "add"] False
+    -- Both method selections stay active, independent of their order.
+    let selectBoth first second = [removeServer, restoreMethod first, restoreMethod second]
+    checkHandoff scoped (selectBoth "lookup" "search" ++ [hosted "add"])
+    checkHandoff scoped (selectBoth "search" "lookup" ++ [hosted "add"])
+    checkChanges scoped (selectBoth "lookup" "search" ++ [removeLookup, hosted "add"]) True
+    checkHandoff scoped (selectBoth "lookup" "search" ++ [removeSearch, hosted "add"])
+
+    -- Replacement definitions provide the policy for same-update and later references.
+    let definition fields = object ["definition" .= server fields]
+        replacePolicy fields = update "replace" [definition fields]
+        replaceAndRestore fields = [replacePolicy fields, removeServer, restoreMethod "lookup", hosted "add"]
+        replaceWithMethod fields = update "replace" [method "lookup", definition fields]
+    checkChanges approvalRequired (replaceAndRestore [noApproval]) True
+    checkHandoff [noApproval] (replaceAndRestore approvalRequired)
+    checkChanges approvalRequired [replaceWithMethod [noApproval], hosted "add"] True
+
+    -- Policy changes are checked before any subsequent update can make them safe.
+    checkChanges [noApproval] [hosted "add", redefine [noApproval]] True
+    checkHandoff [noApproval] [hosted "add", redefine approvalRequired, removeServer]
+    checkHandoff [noApproval] [hosted "add", replayTools approvalRequired, removeServer]
+
     -- Server metadata must not change the result of an ordered method update.
     let metadata = ["name" .= String "catalog display name", "namespace" .= String "inventory"]
     checkChanges (metadata ++ allowed) [removeLookup, hosted "add"] True
