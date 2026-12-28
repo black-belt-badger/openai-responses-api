@@ -669,6 +669,15 @@ spec = do
         \\"output_tokens_details\":{\"reasoning_tokens\":1}}}"
       R.compactResourceOutput compact `shouldBe` [R.ItemFieldCompaction (R.mkCompactionBody "cmp" "opaque")]
 
+    it "preserves an already-terminal HTTP response on stable and beta routes" $ do
+      let raw = snapshot "failed" "{\"code\":\"server_error\",\"message\":\"job stopped\"}" "null" mixed
+      expected <- wire @Value raw
+      stable <- wire @R.Response raw
+      beta <- wire @R.BetaResponse raw
+      R.responseStatus stable `shouldBe` R.Present R.ResponseStatusFailed
+      R.betaResponseStatus beta `shouldBe` R.Present R.BetaResponseStatusFailed
+      mapM_ (`shouldBe` expected) [toJSON stable, toJSON beta]
+
     it "retains ordered refusal and text, call IDs and whole unknown objects" $ do
       let fixture = snapshot "completed" "null" "null" mixed
       response <- wire @R.Response fixture
@@ -687,6 +696,17 @@ spec = do
             "{\"type\":\"response.create\",\"model\":\"fixture\",\"previous_response_id\":\"opaque/resp\",\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_X\",\"output\":\"answer\"}]}"
         other -> expectationFailure (show other)
 
+    it "round-trips an empty final input page on stable and beta routes" $ do
+      let fields = KM.fromList ["object" .= String "list", "data" .= ([] :: [Value]),
+                                "first_id" .= String "", "last_id" .= String "", "has_more" .= False]
+          raw = Object fields
+      (toJSON <$> fromJSON @R.ResponseItemList raw) `shouldBe` Success raw
+      (toJSON <$> fromJSON @R.BetaResponseItemList raw) `shouldBe` Success raw
+      forM_ ["first_id", "last_id"] $ \key ->
+        forM_ [KM.delete key fields, KM.insert key Null fields] $ \invalid -> do
+          accepted (fromJSON @R.ResponseItemList (Object invalid)) `shouldBe` False
+          accepted (fromJSON @R.BetaResponseItemList (Object invalid)) `shouldBe` False
+
     it "retains unknown statuses and distinguishes beta-only output" $ do
       let fixture = snapshot "future" "null" "null"
             "[{\"type\":\"multi_agent_call\",\"id\":\"i\",\"call_id\":\"k\",\"action\":\"list_agents\",\"arguments\":\"{}\"}]"
@@ -695,6 +715,19 @@ spec = do
       beta <- wire @R.BetaResponse fixture
       case R.betaResponseOutput beta of
         [R.BetaOutputItemMultiAgentCall c] -> R.betaMultiAgentCallCallId c `shouldBe` "k"
+        other -> expectationFailure (show other)
+
+    it "correlates parallel function results when the second call finishes first" $ do
+      let calls = "[{\"type\":\"function_call\",\"id\":\"item1\",\"call_id\":\"c1\",\"name\":\"lookup\",\"arguments\":\"{}\"},\
+                  \{\"type\":\"function_call\",\"id\":\"item2\",\"call_id\":\"c2\",\"name\":\"lookup\",\"arguments\":\"{}\"}]"
+      fields <- wire (snapshot "completed" "null" "null" calls)
+      case fromJSON @R.Response (Object (KM.insert "parallel_tool_calls" (Bool True) fields)) of
+        Success previous | [R.OutputItemFunctionCall firstCall, R.OutputItemFunctionCall secondCall]
+                             <- R.responseOutput previous -> do
+          let output cid result = object ["type" .= String "function_call_output",
+                                          "call_id" .= String cid, "output" .= String result]
+          toJSON (R.InputParamItems [R.functionResult secondCall "second", R.functionResult firstCall "first"])
+            `shouldBe` toJSON [output "c2" "second", output "c1" "first"]
         other -> expectationFailure (show other)
 
     it "rejects malformed known variants instead of treating them as future ones" $ do
