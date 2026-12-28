@@ -436,7 +436,7 @@ class Generator:
         if base == "VideoMediaParam":
             checks.append("Constraints.increasingFrameTimes o")
         if base == "TokenCountsBody":
-            checks.append('check (not (hasTag o "tools" ["video_read"])) "video_read does not support token counting"')
+            checks.append("Constraints.tokenCountVideo o")
         if base in ("CreateResponse", "CreateResponseProperties"):
             checks.extend(["Constraints.streamingOptions o", "Constraints.backgroundWindow o"])
             forbidden = ["stream_id"]
@@ -462,6 +462,7 @@ class Generator:
         if base == "ResponseWsErrorError":
             req.remove("param")  # Absent on the documented connection-limit error.
         if base == "Response":
+            checks.append('completionSnapshot o')
             if self.names[ref_name(props["tool_choice"])] != "ToolChoiceParam":
                 raise ValueError(f"unmapped tool choice in {name}")
             field_types["tool_choice"] = "ReturnedToolChoice"

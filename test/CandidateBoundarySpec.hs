@@ -6,9 +6,11 @@ module CandidateBoundarySpec (spec) where
 
 import Data.Aeson (FromJSON, Result(..), Value(..), eitherDecode, encode, fromJSON, object, toJSON, (.=))
 import Data.Aeson.Types (Pair)
+import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as B
 import Data.Either (isLeft)
 import qualified OpenAI.Responses as R
+import qualified OpenAI.Responses.API as Legacy
 import Test.Hspec
 
 accepts :: forall a. FromJSON a => Value -> Bool
@@ -123,3 +125,41 @@ spec = do
                   "tools" .= ([] :: [Value])]
     sixRoutes fields `shouldBe` replicate 6 False
     sixRoutes (("previous_response_id" .= String "resp_prior") : fields) `shouldBe` replicate 6 True
+  it "distinguishes namespaced tools and detects whole-server MCP overlap" $ do
+    let fn ns = object ["type" .= String "function", "name" .= String "lookup", "namespace" .= String ns]
+        mcp fields = object (["type" .= String "mcp", "server_label" .= String "catalog"] ++ fields)
+        actual add remove = sixRoutes ["input" .= [object ["type" .= String "configuration_update",
+              "tools" .= object ["add" .= [object ["reference" .= add]], "remove" .= [remove]]]]]
+        method name = mcp ["name" .= String name]
+    actual (fn "sales") (fn "support") `shouldBe` replicate 6 True
+    actual (fn "sales") (fn "sales") `shouldBe` replicate 6 False
+    actual (method "lookup") (method "search") `shouldBe` replicate 6 True
+    actual (method "lookup") (mcp []) `shouldBe` replicate 6 False
+    actual (mcp []) (method "lookup") `shouldBe` replicate 6 False
+  it "rejects contradictory completion details on HTTP, SSE and WebSockets" $ do
+    let problem = object ["code" .= String "server_error", "message" .= String "model failed"]
+    event <- either fail pure (eitherDecode @Value (completion problem))
+    case event of
+      Object envelope | Just (Object response) <- KM.lookup "response" envelope -> do
+        let interrupted = Object (KM.insert "incomplete_details" (object ["reason" .= String "steered"])
+                            (KM.insert "error" Null response))
+            stream = Object (KM.insert "response" interrupted envelope)
+        map (\body -> [accepts @R.Response body, accepts @R.BetaResponse body, accepts @Legacy.Response body])
+          [Object response, interrupted] `shouldBe` replicate 2 (replicate 3 False)
+        [accepts @R.ResponseStreamEvent stream, accepts @R.BetaResponseStreamEvent stream,
+         accepts @R.ResponsesServerEvent stream, accepts @R.BetaResponsesServerEvent stream]
+          `shouldBe` replicate 4 False
+      _ -> expectationFailure "expected completion fixture with response object"
+  it "rejects video references in Conversations without an explicit tool" $ do
+    let ref = object ["type" .= String "input_video_reference", "execution" .= String "client",
+                      "video_id" .= String "clip1"]
+    take 4 (sixRoutes ["conversation" .= String "conv_1",
+                       "input" .= [object ["role" .= String "user", "content" .= [ref]]]])
+      `shouldBe` replicate 4 False
+  it "rejects video tools introduced by configuration in token counting" $ do
+    let tool = object ["type" .= String "video_read", "execution" .= String "server"]
+        request key = object ["input" .= [object ["type" .= String "configuration_update",
+                       "tools" .= object [key .= [object ["definition" .= tool]]]]]]
+        actual body = [accepts @R.TokenCountsBody body, accepts @R.BetaTokenCountsBody body]
+    actual (request "add") `shouldBe` [False, False]
+    actual (request "replace") `shouldBe` [False, False]

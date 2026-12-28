@@ -7,6 +7,7 @@ module OpenAI.Responses.API
 import Data.Aeson
 import Data.Aeson.Types (Parser)
 import Data.Text (Text)
+import OpenAI.Responses.Internal.Wire (completionFields)
 
 data TextRequest = TextRequest { model :: Text, input :: Text } deriving (Eq, Show)
 
@@ -37,6 +38,7 @@ instance FromJSON ServiceError where
 instance FromJSON Response where
   parseJSON = withObject "Response" $ \o -> do
     status <- o .: "status"
+    completionFields o status
     state <- case status of
       "completed" -> pure Completed
       "incomplete" -> do
@@ -77,6 +79,6 @@ instance FromJSON TextResponse where
     -- Earlier versions also accepted text fixtures without a status.
     status <- o .:? "status" :: Parser (Maybe Text)
     r <- case status of
-      Nothing -> Response <$> o .: "id" <*> pure Completed <*> parseOutput o
+      Nothing -> completionFields o "completed" *> (Response <$> o .: "id" <*> pure Completed <*> parseOutput o)
       Just _ -> parseJSON (Object o)
     either fail pure (completedText r)

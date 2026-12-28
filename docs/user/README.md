@@ -52,6 +52,12 @@ execution when supplying a function that your application runs. These checks
 follow changes to the active tools in input order. Each `configuration_update`
 must supply at least one of `reasoning`, `text`, or `tools`.
 
+Configuration updates can add and remove different tools in one item.
+Function and custom tool references include their namespace. An MCP reference
+without a method name selects the whole server. Token counts exclude video-read
+tools, including definitions supplied through configuration updates.
+A completed response carrying an error or incomplete details fails decoding.
+
 For the `text` options on create and token counting, start with
 `R.mkRequestResponseTextParam`. Set `R.requestResponseTextParamFormat` to
 `R.Present (R.RequestTextResponseFormatConfigurationJsonObject R.mkResponseFormatJsonObject)`

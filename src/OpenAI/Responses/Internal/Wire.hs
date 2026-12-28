@@ -4,7 +4,7 @@
 module OpenAI.Responses.Internal.Wire
   ( Optional(..), Field, required, optional, build, extras, field
   , literal, closed, forbid, check, hasTag, tagOf, audioSource, limits, addLane
-  , boundedText, boundedArray, withoutParts, terminalStatus
+  , boundedText, boundedArray, withoutParts, terminalStatus, completionFields, completionSnapshot
   ) where
 
 import Control.Monad (unless, when)
@@ -110,6 +110,14 @@ terminalStatus :: Object -> Text -> Parser ()
 terminalStatus o expected = do
   response <- o .: "response"
   when (KM.member "status" response) (literal response "status" expected)
-  when (expected == "completed") $
-    check (KM.lookup "error" response `elem` [Nothing, Just Null])
-      "a completed response cannot carry an error"
+  completionFields response expected
+
+completionFields :: Object -> Text -> Parser ()
+completionFields response status = when (status == "completed") $ do
+  check (KM.lookup "error" response `elem` [Nothing, Just Null])
+    "a completed response cannot carry an error"
+  check (KM.lookup "incomplete_details" response `elem` [Nothing, Just Null])
+    "a completed response cannot carry incomplete details"
+
+completionSnapshot :: Object -> Parser ()
+completionSnapshot o = when (KM.member "status" o) (o .: "status" >>= completionFields o)

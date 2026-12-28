@@ -4,7 +4,7 @@
 module OpenAI.Responses.Internal.Constraints
   ( lineage, streamingOptions, mcpEndpoint, itemReference, audioFormat
   , backgroundWindow, finalCompactionTrigger, videoTools, configurationUpdate
-  , distinctToolChanges, increasingFrameTimes
+  , distinctToolChanges, increasingFrameTimes, tokenCountVideo
   , identifierField, fileIdField, serverLabelField, tunnelField, utcField, uriField
   , audioChunkField, audioChunkLimit, mapBounds, metadataField, utf8Limit
   , videoSource, videoMetadata, videoOutput, inlineMedia
@@ -158,16 +158,44 @@ arrayField fields key = case KM.lookup key fields of
 -- Names distinguish client functions, custom tools and namespaces. The
 -- execution-selectable built-ins (shell, tool_search, video_read) are singletons.
 sameTool :: Value -> Value -> Bool
-sameTool (Object a) (Object b) = all (\k -> KM.lookup k a == KM.lookup k b) ["type", "name", "server_label"]
+sameTool (Object a) (Object b) =
+  all (\k -> selectorField a k == selectorField b k) ["type", "name", "server_label", "namespace"]
 sameTool _ _ = False
+
+selectorField :: Object -> Key -> Maybe Value
+selectorField o key = if supplied o key then KM.lookup key o else Nothing
+
+overlappingTools :: Value -> Value -> Bool
+overlappingTools a@(Object left) b@(Object right)
+  | tagOf a == Just "mcp", tagOf b == Just "mcp" =
+      selectorField left "server_label" == selectorField right "server_label"
+        && (not (supplied left "name" && supplied right "name") || sameTool a b)
+overlappingTools a b = sameTool a b
+
+toolEntries :: Object -> Key -> [Value]
+toolEntries update key =
+  [tool | Object entry <- arrayField update key,
+          field <- ["definition", "reference"], Just tool <- [KM.lookup field entry]]
 
 distinctToolChanges :: Object -> Parser ()
 distinctToolChanges update =
   check (not (any overlaps additions)) "tools.add and tools.remove must select different tools"
   where
-    additions = [tool | Object entry <- arrayField update "add"
-                      , key <- ["definition", "reference"], Just tool <- [KM.lookup key entry]]
-    overlaps tool = any (sameTool tool) (arrayField update "remove")
+    additions = toolEntries update "add"
+    overlaps tool = any (overlappingTools tool) (arrayField update "remove")
+
+tokenCountVideo :: Object -> Parser ()
+tokenCountVideo request = check (all ((/= Just "video_read") . tagOf) (topLevel ++ nested))
+  "video_read does not support token counting"
+  where
+    topLevel = arrayField request "tools"
+    nested = concatMap toolsIn (arrayField request "input")
+    toolsIn item@(Object fields) = case tagOf item of
+      Just "configuration_update" | Just (Object update) <- KM.lookup "tools" fields ->
+        toolEntries update "add" ++ toolEntries update "replace"
+      Just "additional_tools" -> arrayField fields "tools"
+      _ -> []
+    toolsIn _ = []
 
 increasingFrameTimes :: Object -> Parser ()
 increasingFrameTimes media =
@@ -201,7 +229,7 @@ applyToolUpdate known active update = (additions ++ filter (not . superseded) kn
         pure (fromMaybe ref (find (sameTool ref) known))
     entryTool _ = Nothing
     superseded tool = any (sameTool tool) additions
-    removed tool = any (sameTool tool) (arrayField update "remove")
+    removed tool = any (overlappingTools tool) (arrayField update "remove")
     next | replacing = additions
          | otherwise = additions ++ filter (\tool -> not (superseded tool || removed tool)) active
 
@@ -225,13 +253,14 @@ videoTools beta request = validateActive initial >>= walk initial initial (array
         walk known active rest mode
     walk known active (_ : rest) mode = walk known active rest mode
 
-    checkReference mode part@(Object fields) | tagOf part == Just "input_video_reference" =
+    checkReference mode part@(Object fields) | tagOf part == Just "input_video_reference" = do
+      check (not (supplied request "conversation")) "video references cannot be used with a conversation"
       case mode of
         Just execution ->
           check (KM.lookup "execution" fields == Just execution)
             "video_read and each new video reference must have matching execution"
         Nothing ->
-          check (supplied request "previous_response_id" || supplied request "conversation")
+          check (supplied request "previous_response_id")
             "a fresh video reference requires video_read"
     checkReference _ _ = pure ()
 

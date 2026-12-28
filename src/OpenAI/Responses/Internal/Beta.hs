@@ -1592,6 +1592,7 @@ instance ToJSON BetaResponse where
     ]
 instance FromJSON BetaResponse where
   parseJSON = withObject "BetaResponse" $ \o -> do
+    completionSnapshot o
     Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
     limits o "temperature" (Just (0)) (Just (2)) False
@@ -4665,7 +4666,7 @@ instance ToJSON BetaTokenCountsBody where
 instance FromJSON BetaTokenCountsBody where
   parseJSON = withObject "BetaTokenCountsBody" $ \o -> do
     Constraints.lineage o
-    check (not (hasTag o "tools" ["video_read"])) "video_read does not support token counting"
+    Constraints.tokenCountVideo o
     limits o "personality" Nothing (Just (64)) False
     BetaTokenCountsBody <$> field o "model"
       <*> field o "access_programs"
