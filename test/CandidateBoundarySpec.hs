@@ -372,10 +372,17 @@ spec = do
       [restoreMethod "lookup", replayTools approvalRequired, removeServer, restoreMethod "lookup", hosted "add"] False
     -- Both method selections stay active, independent of their order.
     let selectBoth first second = [removeServer, restoreMethod first, restoreMethod second]
+        searchNeedsApproval = ["allowed_tools" .= names, "require_approval" .= object
+          ["always" .= object ["tool_names" .= [String "search"]],
+           "never" .= object ["tool_names" .= [String "lookup"]]]]
     checkHandoff scoped (selectBoth "lookup" "search" ++ [hosted "add"])
     checkHandoff scoped (selectBoth "search" "lookup" ++ [hosted "add"])
     checkChanges scoped (selectBoth "lookup" "search" ++ [removeLookup, hosted "add"]) True
     checkHandoff scoped (selectBoth "lookup" "search" ++ [removeSearch, hosted "add"])
+    checkHandoff searchNeedsApproval (selectBoth "lookup" "search" ++ [hosted "add"])
+    checkHandoff searchNeedsApproval (selectBoth "search" "lookup" ++ [hosted "add"])
+    checkChanges searchNeedsApproval (selectBoth "lookup" "search" ++ [removeSearch, hosted "add"]) True
+    checkHandoff searchNeedsApproval (selectBoth "lookup" "search" ++ [removeLookup, hosted "add"])
 
     -- Replacement definitions provide the policy for same-update and later references.
     let definition fields = object ["definition" .= server fields]
@@ -385,6 +392,8 @@ spec = do
     checkChanges approvalRequired (replaceAndRestore [noApproval]) True
     checkHandoff [noApproval] (replaceAndRestore approvalRequired)
     checkChanges approvalRequired [replaceWithMethod [noApproval], hosted "add"] True
+    checkChanges [noApproval] [replacePolicy searchOnly, hosted "add"] True
+    checkHandoff [noApproval] [replaceWithMethod searchOnly, hosted "add"]
 
     -- Policy changes are checked before any subsequent update can make them safe.
     checkChanges [noApproval] [hosted "add", redefine [noApproval]] True
