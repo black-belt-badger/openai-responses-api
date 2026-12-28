@@ -110,3 +110,6 @@ terminalStatus :: Object -> Text -> Parser ()
 terminalStatus o expected = do
   response <- o .: "response"
   when (KM.member "status" response) (literal response "status" expected)
+  when (expected == "completed") $
+    check (KM.lookup "error" response `elem` [Nothing, Just Null])
+      "a completed response cannot carry an error"

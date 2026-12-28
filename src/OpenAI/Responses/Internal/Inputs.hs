@@ -2625,6 +2625,7 @@ instance ToJSON VideoMediaParam where
     ]
 instance FromJSON VideoMediaParam where
   parseJSON = withObject "VideoMediaParam" $ \o -> do
+    Constraints.increasingFrameTimes o
     limits o "frames" Nothing (Just (16384)) False
     VideoMediaParam <$> field o "frames"
       <*> field o "audio"

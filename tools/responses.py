@@ -431,6 +431,10 @@ class Generator:
             checks.append("Constraints.videoTools " + ("True" if name.startswith("Beta") else "False") + " o")
         if base == "ResponseConfigurationUpdateItemParam":
             checks.append("Constraints.configurationUpdate o")
+        if base in ("IncrementalToolUpdateParam", "RequestIncrementalToolUpdateParam"):
+            checks.append("Constraints.distinctToolChanges o")
+        if base == "VideoMediaParam":
+            checks.append("Constraints.increasingFrameTimes o")
         if base == "TokenCountsBody":
             checks.append('check (not (hasTag o "tools" ["video_read"])) "video_read does not support token counting"')
         if base in ("CreateResponse", "CreateResponseProperties"):

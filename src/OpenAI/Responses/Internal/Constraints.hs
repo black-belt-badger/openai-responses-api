@@ -4,6 +4,7 @@
 module OpenAI.Responses.Internal.Constraints
   ( lineage, streamingOptions, mcpEndpoint, itemReference, audioFormat
   , backgroundWindow, finalCompactionTrigger, videoTools, configurationUpdate
+  , distinctToolChanges, increasingFrameTimes
   , identifierField, fileIdField, serverLabelField, tunnelField, utcField, uriField
   , audioChunkField, audioChunkLimit, mapBounds, metadataField, utf8Limit
   , videoSource, videoMetadata, videoOutput, inlineMedia
@@ -160,6 +161,21 @@ sameTool :: Value -> Value -> Bool
 sameTool (Object a) (Object b) = all (\k -> KM.lookup k a == KM.lookup k b) ["type", "name", "server_label"]
 sameTool _ _ = False
 
+distinctToolChanges :: Object -> Parser ()
+distinctToolChanges update =
+  check (not (any overlaps additions)) "tools.add and tools.remove must select different tools"
+  where
+    additions = [tool | Object entry <- arrayField update "add"
+                      , key <- ["definition", "reference"], Just tool <- [KM.lookup key entry]]
+    overlaps tool = any (sameTool tool) (arrayField update "remove")
+
+increasingFrameTimes :: Object -> Parser ()
+increasingFrameTimes media =
+  check (and (zipWith (<) times (drop 1 times))) "frame timestamps must increase strictly"
+  where
+    times = [n | Object frame <- arrayField media "frames",
+                 Just (Number n) <- [KM.lookup "timestamp_seconds" frame]]
+
 requiresHandoff :: Value -> Bool
 requiresHandoff tool@(Object fields) = case tagOf tool of
   Just "tool_search" -> KM.lookup "execution" fields == Just (String "client")
@@ -205,14 +221,18 @@ videoTools beta request = validateActive initial >>= walk initial initial (array
       _ -> do
         when (supplied fields "content" && KM.lookup "role" fields == Just (String "user")
               && tagOf item `elem` [Nothing, Just "message"]) $
-          case mode of
-            Just execution -> mapM_ (checkReference execution) (arrayField fields "content")
-            Nothing -> pure ()
+          mapM_ (checkReference mode) (arrayField fields "content")
         walk known active rest mode
     walk known active (_ : rest) mode = walk known active rest mode
 
     checkReference mode part@(Object fields) | tagOf part == Just "input_video_reference" =
-      check (KM.lookup "execution" fields == Just mode) "video_read and each new video reference must have matching execution"
+      case mode of
+        Just execution ->
+          check (KM.lookup "execution" fields == Just execution)
+            "video_read and each new video reference must have matching execution"
+        Nothing ->
+          check (supplied request "previous_response_id" || supplied request "conversation")
+            "a fresh video reference requires video_read"
     checkReference _ _ = pure ()
 
     validateActive tools = case [o | t@(Object o) <- tools, tagOf t == Just "video_read"] of

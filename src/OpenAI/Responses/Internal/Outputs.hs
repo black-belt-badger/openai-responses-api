@@ -1790,6 +1790,7 @@ instance ToJSON IncrementalToolUpdateParam where
     ]
 instance FromJSON IncrementalToolUpdateParam where
   parseJSON = withObject "IncrementalToolUpdateParam" $ \o -> do
+    Constraints.distinctToolChanges o
     closed o ["add", "remove"]
     IncrementalToolUpdateParam <$> field o "add"
       <*> field o "remove"
@@ -1808,6 +1809,7 @@ instance ToJSON RequestIncrementalToolUpdateParam where
     ]
 instance FromJSON RequestIncrementalToolUpdateParam where
   parseJSON = withObject "RequestIncrementalToolUpdateParam" $ \o -> do
+    Constraints.distinctToolChanges o
     closed o ["add", "remove"]
     RequestIncrementalToolUpdateParam <$> field o "add"
       <*> field o "remove"
