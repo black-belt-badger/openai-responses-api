@@ -191,6 +191,41 @@ using `responseItemListLastId` as `after`, and guard against repeated cursors.
 A compacted window is an ordered list of `ItemField` values. Keep all retained
 items in order when constructing subsequent input.
 
+## Tool resources and results
+
+The wire package describes each call. The service or the caller supplies the
+resources at execution time. The [tool inventory](../developer/responses-coverage.md#objects-and-events)
+lists the variants. The [wire records](../../src/OpenAI/Responses/Internal/Tools.hs)
+give their field names and types.
+
+| Tool | Resource or caller responsibility |
+| --- | --- |
+| Function, custom, namespace | The caller provides the implementation for each callable member and returns the result with its call ID. A namespace groups definitions. |
+| Computer, computer use preview, apply patch | The caller provides the computer session or working tree and returns action results. |
+| File search | Supply vector store IDs in `vector_store_ids`. |
+| MCP | Supply a `server_url`, `connector_id` or `tunnel_id`. The chosen server or connector supplies the tools. Its policy may require authorization or approval. |
+| Code interpreter, shell | Code interpreter takes a `container` configuration or ID. For shell, `environment` selects a hosted container or a caller-managed shell. |
+| Web search and preview, image generation, clock | These use service capabilities. Web search may access external sources. |
+| Tool search, video read | The `execution` setting determines which side performs the work. Video references also need accessible input media. |
+| Programmatic tool calling | Enables orchestration of other tools. Each invoked tool retains its own resource requirements. |
+
+For parallel function calls, keep the decoded call beside the result of its
+own execution. For example, if the second call finishes first, include both
+results in one continuation:
+
+```haskell
+parallelResults previous firstCall firstResult secondCall secondResult =
+  R.mkCreateResponse
+    { R.createResponseModel = R.Present (R.responseModel previous)
+    , R.createResponsePreviousResponseId = R.Present (Just (R.responseId previous))
+    , R.createResponseInput = R.Present (R.InputParamItems
+        [R.functionResult secondCall secondResult, R.functionResult firstCall firstResult])
+    }
+```
+
+`functionResult` copies each returned `call_id`. The previous response ID
+identifies the turn. Each item also has a separate item ID.
+
 ## Stream and continue
 
 For SSE, decode each JSON data payload as `ResponseStreamEvent` or

@@ -697,6 +697,19 @@ spec = do
         [R.BetaOutputItemMultiAgentCall c] -> R.betaMultiAgentCallCallId c `shouldBe` "k"
         other -> expectationFailure (show other)
 
+    it "correlates parallel function results when the second call finishes first" $ do
+      let calls = "[{\"type\":\"function_call\",\"id\":\"item1\",\"call_id\":\"c1\",\"name\":\"lookup\",\"arguments\":\"{}\"},\
+                  \{\"type\":\"function_call\",\"id\":\"item2\",\"call_id\":\"c2\",\"name\":\"lookup\",\"arguments\":\"{}\"}]"
+      fields <- wire (snapshot "completed" "null" "null" calls)
+      case fromJSON @R.Response (Object (KM.insert "parallel_tool_calls" (Bool True) fields)) of
+        Success previous | [R.OutputItemFunctionCall firstCall, R.OutputItemFunctionCall secondCall]
+                             <- R.responseOutput previous -> do
+          let output cid result = object ["type" .= String "function_call_output",
+                                          "call_id" .= String cid, "output" .= String result]
+          toJSON (R.InputParamItems [R.functionResult secondCall "second", R.functionResult firstCall "first"])
+            `shouldBe` toJSON [output "c2" "second", output "c1" "first"]
+        other -> expectationFailure (show other)
+
     it "rejects malformed known variants instead of treating them as future ones" $ do
       forM_ [ "{}", "{\"type\":false}", "{\"type\":\"function_call\",\"arguments\":{}}"
             , "{\"type\":\"message\",\"id\":\"a\",\"role\":\"assistant\",\"status\":\"completed\",\"content\":[{\"type\":\"refusal\",\"refusal\":false}]}"
