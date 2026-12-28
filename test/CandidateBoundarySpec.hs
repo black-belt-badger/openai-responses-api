@@ -233,10 +233,10 @@ spec = do
         actual "in_progress" `shouldBe` replicate 4 True
         actual "completed" `shouldBe` replicate 4 False
       _ -> expectationFailure "expected completion fixture with response object"
-  it "distinguishes omitted and explicit null legacy response status" $ do
+  it "preserves omitted and explicit null legacy response status" $ do
     let body fields = object (["id" .= String "resp", "output" .= ([] :: [Value])] ++ fields)
     accepts @Legacy.TextResponse (body []) `shouldBe` True
-    accepts @Legacy.TextResponse (body ["status" .= Null]) `shouldBe` False
+    accepts @Legacy.TextResponse (body ["status" .= Null]) `shouldBe` True
   it "limits combined inline media in video-read inputs" $ do
     let url = "data:image/png;base64," <> T.replicate (20 * 1024 * 1024) "A"
         image = object ["type" .= String "input_image", "image_url" .= String url, "detail" .= String "auto"]
@@ -245,3 +245,31 @@ spec = do
                      [object ["role" .= String "user", "content" .= replicate count image]]]
     accepts @R.CreateResponse (body 1) `shouldBe` True
     accepts @R.CreateResponse (body 26) `shouldBe` False
+  it "excludes MCP tools that require approval from hosted video requests" $ do
+    let hosted = object ["type" .= String "video_read", "execution" .= String "server"]
+        mcp policy = object (["type" .= String "mcp", "server_label" .= String "fixture",
+                             "server_url" .= String "https://example.invalid/mcp"] ++ policy)
+        request policy = sixRoutes ["tools" .= [hosted, mcp policy]]
+    request ["require_approval" .= String "never"] `shouldBe` replicate 6 True
+    request ["require_approval" .= String "always"] `shouldBe` replicate 6 False
+    request [] `shouldBe` replicate 6 False
+    request ["require_approval" .= object ["always" .= object ["tool_names" .= [String "lookup"]]]]
+      `shouldBe` replicate 6 False
+  it "validates returned function audio on HTTP, SSE and WebSockets" $ do
+    event <- either fail pure (eitherDecode @Value (completion Null))
+    case event of
+      Object envelope | Just (Object response) <- KM.lookup "response" envelope -> do
+        let actual source = let audio = object (("type" .= String "input_audio") : source)
+                                outputItem = object ["type" .= String "function_call_output",
+                                  "id" .= String "out_1", "call_id" .= String "call_1",
+                                  "status" .= String "completed", "output" .= [audio]]
+                                body = Object (KM.insert "output" (toJSON [outputItem]) response)
+                                stream = Object (KM.insert "response" body envelope)
+                            in [accepts @R.Response body, accepts @R.BetaResponse body,
+                                accepts @R.ResponseStreamEvent stream, accepts @R.BetaResponseStreamEvent stream,
+                                accepts @R.ResponsesServerEvent stream, accepts @R.BetaResponsesServerEvent stream]
+        actual ["audio_url" .= String "data:audio/wav;base64,AA=="] `shouldBe` replicate 6 True
+        actual ["file_id" .= String "file1"] `shouldBe` replicate 6 True
+        actual ["audio_url" .= String "data:audio/wav;base64,!!!!"] `shouldBe` replicate 6 False
+        actual ["audio_url" .= String "https://example.invalid/clip.wav"] `shouldBe` replicate 6 False
+      _ -> expectationFailure "expected completion fixture with response object"

@@ -492,7 +492,7 @@ class Generator:
         if req - props.keys():
             raise ValueError(f"{name} missing fields {req - props.keys()}")
         if base == "ToolAudioContent":
-            checks.append("audioSource o")
+            checks.extend(["audioSource o", "Constraints.toolAudioUrl o"])
         if base == "ItemReferenceParam":
             checks.append("Constraints.itemReference o")
         if base in ("EasyInputMessage", "InputMessage"):

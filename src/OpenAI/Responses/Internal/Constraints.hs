@@ -2,7 +2,7 @@
 
 -- | Cross-field rules and request constraints on shared wire types.
 module OpenAI.Responses.Internal.Constraints
-  ( lineage, streamingOptions, mcpEndpoint, itemReference, audioFormat
+  ( lineage, streamingOptions, mcpEndpoint, itemReference, audioFormat, toolAudioUrl
   , backgroundWindow, finalCompactionTrigger, videoTools, configurationUpdate
   , distinctToolChanges, increasingFrameTimes, tokenCountVideo
   , identifierField, fileIdField, serverLabelField, tunnelField, utcField, uriField
@@ -206,12 +206,20 @@ increasingFrameTimes media =
 
 requiresHandoff :: Value -> Bool
 requiresHandoff tool@(Object fields) = case tagOf tool of
+  Just "mcp" -> case KM.lookup "require_approval" fields of
+    Just (String "never") -> False
+    Just (Object filters) -> supplied filters "always" || not (coversAll filters)
+    _ -> True
   Just "tool_search" -> KM.lookup "execution" fields == Just (String "client")
   Just "shell" -> case KM.lookup "environment" fields >>= tagOf of
     Just "container_auto" -> False
     Just "container_reference" -> False
     _ -> True
   tag -> tag `elem` map Just ["function", "custom", "namespace", "computer", "computer_use_preview", "apply_patch"]
+  where
+    coversAll filters = case KM.lookup "never" filters of
+      Just (Object scope) -> not (supplied scope "tool_names" || supplied scope "read_only")
+      _ -> False
 requiresHandoff _ = False
 
 -- References can restore a previously disabled definition, including its
@@ -322,6 +330,15 @@ audioFormat o = do
       check (declared == Just expected || (declared == Nothing && expected /= "audio/pcm"))
         "audio format missing or incompatible with data URL"
     _ -> fail "expected an audio data URL"
+
+-- Returned audio formats are extensible. Validate the transport encoding
+-- without applying the closed request format union to replies.
+toolAudioUrl :: Object -> Parser ()
+toolAudioUrl o = when (supplied o "audio_url") $ do
+  url <- o .: "audio_url"
+  (media, _, _) <- dataUrl url
+  check (not (T.null (T.drop 6 media)) && "audio/" `T.isPrefixOf` media)
+    "expected an audio data URL"
 
 isServer :: Object -> Bool
 isServer o = KM.lookup "execution" o == Just (String "server")

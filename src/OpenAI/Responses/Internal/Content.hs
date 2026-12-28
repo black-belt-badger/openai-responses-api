@@ -1319,6 +1319,7 @@ instance ToJSON ToolAudioContent where
 instance FromJSON ToolAudioContent where
   parseJSON = withObject "ToolAudioContent" $ \o -> do
     audioSource o
+    Constraints.toolAudioUrl o
     literal o "type" "input_audio"
     Constraints.uriField o "audio_url"
     ToolAudioContent <$> field o "audio_url"
