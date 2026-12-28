@@ -539,7 +539,7 @@ instance FromJSON ResponseCompletedEvent where
   parseJSON = withObject "ResponseCompletedEvent" $ \o -> do
     terminalStatus o "completed"
     literal o "type" "response.completed"
-    ResponseCompletedEvent <$> o .: "response"
+    ResponseCompletedEvent <$> completedEventResponse (\snapshot -> snapshot { responseStatus = Omitted }) o
       <*> o .: "sequence_number"
       <*> pure (extras o ["type", "response", "sequence_number"])
 
@@ -1498,6 +1498,7 @@ instance ToJSON ResponseQueuedEvent where
     ]
 instance FromJSON ResponseQueuedEvent where
   parseJSON = withObject "ResponseQueuedEvent" $ \o -> do
+    terminalStatus o "queued"
     literal o "type" "response.queued"
     ResponseQueuedEvent <$> o .: "response"
       <*> o .: "sequence_number"

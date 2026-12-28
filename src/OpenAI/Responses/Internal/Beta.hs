@@ -1931,7 +1931,7 @@ instance FromJSON BetaResponseCompletedEvent where
     terminalStatus o "completed"
     literal o "type" "response.completed"
     BetaResponseCompletedEvent <$> field o "agent"
-      <*> o .: "response"
+      <*> completedEventResponse (\snapshot -> snapshot { betaResponseStatus = Omitted }) o
       <*> o .: "sequence_number"
       <*> pure (extras o ["agent", "type", "response", "sequence_number"])
 
@@ -2983,6 +2983,7 @@ instance ToJSON BetaResponseQueuedEvent where
     ]
 instance FromJSON BetaResponseQueuedEvent where
   parseJSON = withObject "BetaResponseQueuedEvent" $ \o -> do
+    terminalStatus o "queued"
     literal o "type" "response.queued"
     BetaResponseQueuedEvent <$> field o "agent"
       <*> o .: "response"

@@ -307,7 +307,7 @@ audioFormat o = do
                                   , ("mpeg", ["mpeg","mp3"]), ("mp4", ["mp4","m4a","x-m4a"])
                                   , ("webm", ["webm"]), ("ogg", ["ogg"]) ]
         , alias <- aliases ]
-  (media, _) <- dataUrl url
+  (media, _, _) <- dataUrl url
   case lookup media formats of
     Just expected ->
       check (declared == Just expected || (declared == Nothing && expected /= "audio/pcm"))
@@ -353,15 +353,17 @@ videoOutput o = case KM.lookup "output" o of
 inlineMedia :: Object -> Key -> Parser ()
 inlineMedia o key = do
   url <- o .: key
-  (media, payload) <- dataUrl (T.stripStart url)
+  (media, payload, decodedBytes) <- dataUrl (T.stripStart url)
   -- The video frame and audio patterns require a literal first base64 character.
   check (not ("%" `T.isPrefixOf` payload)) "escaped initial video media character"
   let allowed = if key == "image_url" then ["image/png","image/jpeg"]
                 else map ("audio/" <>) ["pcm","wav","wave","x-wav","mp4","m4a","x-m4a"]
   check (media `elem` allowed) "invalid inline media type"
+  when (key == "image_url") $
+    check (decodedBytes <= 50 * 1024 * 1024) "decoded video frame exceeds 50 MiB"
 
 -- Validate the encoding but keep the original spelling for the wire record.
-dataUrl :: T.Text -> Parser (T.Text, T.Text)
+dataUrl :: T.Text -> Parser (T.Text, T.Text, Int)
 dataUrl url = do
   body <- maybe (fail "expected a data URL") pure (T.stripPrefix "data:" url)
   let (header, rest) = T.breakOn "," body
@@ -379,5 +381,5 @@ dataUrl url = do
       check (not (T.null payload)) "missing base64 media"
       case Base64.decode base64 of
         Left _ -> fail "invalid base64 media"
-        Right _ -> pure (media, payload)
+        Right decoded -> pure (media, payload, BS.length decoded)
     [] -> fail "empty media URL"

@@ -9,6 +9,7 @@ import Data.Aeson.Types (Pair)
 import qualified Data.Aeson.KeyMap as KM
 import qualified Data.ByteString.Lazy as B
 import Data.Either (isLeft)
+import qualified Data.Text as T
 import qualified OpenAI.Responses as R
 import qualified OpenAI.Responses.API as Legacy
 import Test.Hspec
@@ -197,4 +198,27 @@ spec = do
                     accepts @R.ResponsesServerEvent stream, accepts @R.BetaResponsesServerEvent stream]
         checkBody partial `shouldReturn` replicate 6 True
         checkBody (KM.insert "completed_at" (Number 2) partial) `shouldReturn` replicate 6 False
+      _ -> expectationFailure "expected completion fixture with response object"
+  it "enforces the 50 MiB decoded frame boundary within one base64 quartet" $ do
+    let frame suffix = object ["timestamp_seconds" .= Number 0, "image_url" .= String
+          ("data:image/png;base64," <> T.replicate ((50 * 1024 * 1024) `div` 3 * 4) "A" <> suffix)]
+    accepts @R.VideoFrameParam (frame "AAA=") `shouldBe` True
+    accepts @R.VideoFrameParam (frame "AAAA") `shouldBe` False
+  it "requires a completed status or envelope for a non-null completion timestamp" $ do
+    event <- either fail pure (eitherDecode @Value (completion Null))
+    case event of
+      Object envelope | Just (Object response) <- KM.lookup "response" envelope -> do
+        let absentStatus = KM.delete "status" response
+            timed = KM.insert "completed_at" (Number 2) absentStatus
+            eventBody kind body = Object (KM.insert "type" (String kind) $
+                                           KM.insert "response" (Object body) envelope)
+            http body = [accepts @R.Response (Object body), accepts @R.BetaResponse (Object body)]
+            stream body = [accepts @R.ResponseStreamEvent body, accepts @R.BetaResponseStreamEvent body,
+                           accepts @R.ResponsesServerEvent body, accepts @R.BetaResponsesServerEvent body]
+        http absentStatus `shouldBe` [True, True]
+        http (KM.insert "completed_at" Null absentStatus) `shouldBe` [True, True]
+        http timed `shouldBe` [False, False]
+        stream (eventBody "response.queued" absentStatus) `shouldBe` replicate 4 True
+        stream (eventBody "response.queued" timed) `shouldBe` replicate 4 False
+        stream (eventBody "response.completed" timed) `shouldBe` replicate 4 True
       _ -> expectationFailure "expected completion fixture with response object"

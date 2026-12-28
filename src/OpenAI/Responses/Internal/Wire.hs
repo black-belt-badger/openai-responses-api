@@ -4,7 +4,7 @@
 module OpenAI.Responses.Internal.Wire
   ( Optional(..), Field, required, optional, build, extras, field
   , literal, closed, forbid, check, hasTag, tagOf, audioSource, limits, addLane
-  , boundedText, boundedArray, withoutParts, terminalStatus, completionFields, completionSnapshot
+  , boundedText, boundedArray, withoutParts, terminalStatus, completionFields, completionSnapshot, completedEventResponse
   ) where
 
 import Control.Monad (unless, when)
@@ -123,4 +123,15 @@ completionFields response status
       "only a completed response can carry a completion timestamp"
 
 completionSnapshot :: Object -> Parser ()
-completionSnapshot o = when (KM.member "status" o) (o .: "status" >>= completionFields o)
+completionSnapshot o
+  | KM.member "status" o = o .: "status" >>= completionFields o
+  | otherwise = completionFields o ""
+
+-- The completed envelope supplies the status for validation only. Preserve
+-- its omission in the typed payload so round trips keep the original shape.
+completedEventResponse :: FromJSON a => (a -> a) -> Object -> Parser a
+completedEventResponse omitStatus envelope = do
+  response <- envelope .: "response"
+  if KM.member "status" response
+    then parseJSON (Object response)
+    else omitStatus <$> parseJSON (Object (KM.insert "status" (String "completed") response))

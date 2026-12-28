@@ -480,7 +480,7 @@ class Generator:
             req.remove("strict")
         if base == "CompactResource":
             req.remove("safety_identifier")
-        if base in ("ResponseCompletedEvent", "ResponseIncompleteEvent", "ResponseFailedEvent"):
+        if base in ("ResponseCompletedEvent", "ResponseIncompleteEvent", "ResponseFailedEvent", "ResponseQueuedEvent"):
             status = base.removeprefix("Response").removesuffix("Event").lower()
             checks.append(f'terminalStatus o "{status}"')
         if base in ("MCPApprovalResponse", "MCPApprovalResponseResource"):
@@ -521,6 +521,9 @@ class Generator:
                 args.append("Omitted")
                 enc.append(f'optional "{key}" ({field} x)')
                 decoder = f'field o "{key}"'
+            if base == "ResponseCompletedEvent" and key == "response":
+                status_field = lower(typ) + "Status"
+                decoder = f"completedEventResponse (\\snapshot -> snapshot {{ {status_field} = Omitted }}) o"
             dec.append(decoder)
             fields.append(f"{field} :: {typ}")
         if base in media:
