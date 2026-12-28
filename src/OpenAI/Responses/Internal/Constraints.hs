@@ -11,7 +11,7 @@ module OpenAI.Responses.Internal.Constraints
   ) where
 
 import Control.Monad (unless, when)
-import Data.Aeson (Key, Object, Value(..), (.:))
+import Data.Aeson (Key, Object, Value(..), toJSON, (.:))
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser)
@@ -233,6 +233,24 @@ requiresHandoff tool@(Object fields) = case tagOf tool of
     subset allowed (Just exempt) = maybe False (all (`elem` exempt)) allowed
 requiresHandoff _ = False
 
+removeActiveTool :: Value -> Value -> Maybe Value
+removeActiveTool tool ref
+  | not (overlappingTools tool ref) = Just tool
+removeActiveTool (Object tool) ref@(Object selector)
+  | tagOf ref == Just "mcp", Just name <- selectorField selector "name"
+  , not (supplied tool "name") =
+      case KM.lookup "allowed_tools" tool of
+        Just (Array names) -> keepNames name id names
+        Just (Object scope) | Just (Array names) <- KM.lookup "tool_names" scope ->
+          keepNames name (\remaining -> Object (KM.insert "tool_names" remaining scope)) names
+        -- Discovery may still expose other methods when the names are unknown.
+        _ -> Just (Object tool)
+  where
+    keepNames name wrap names = case filter (/= name) (toList names) of
+      [] -> Nothing
+      remaining -> Just (Object (KM.insert "allowed_tools" (wrap (toJSON remaining)) tool))
+removeActiveTool _ _ = Nothing
+
 -- References can restore a previously disabled definition, including its
 -- execution mode. Keep that information separately from the active tools.
 applyToolUpdate :: [Value] -> [Value] -> Object -> ([Value], [Value])
@@ -248,9 +266,9 @@ applyToolUpdate known active update = (additions ++ filter (not . superseded) kn
         pure (fromMaybe ref (find (sameTool ref) known))
     entryTool _ = Nothing
     superseded tool = any (sameTool tool) additions
-    removed tool = any (overlappingTools tool) (arrayField update "remove")
     next | replacing = additions
-         | otherwise = additions ++ filter (\tool -> not (superseded tool || removed tool)) active
+         | otherwise = additions ++ foldl' remove (filter (not . superseded) active) (arrayField update "remove")
+    remove tools ref = mapMaybe (`removeActiveTool` ref) tools
 
 videoTools :: Bool -> Object -> Parser ()
 videoTools beta request = validateActive initial >>= walk False initial initial (arrayField request "input")

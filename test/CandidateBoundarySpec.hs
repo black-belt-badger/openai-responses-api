@@ -266,6 +266,38 @@ spec = do
     request ["allowed_tools" .= object ["tool_names" .= names], exemptions names] `shouldBe` replicate 6 True
     request ["allowed_tools" .= names, exemptions [String "search"]] `shouldBe` replicate 6 False
     request [exemptions names] `shouldBe` replicate 6 False
+  it "applies MCP method removals in order before enabling hosted video across all six routes" $ do
+    let mcp label fields = object (["type" .= String "mcp", "server_label" .= String label] ++ fields)
+        server fields = mcp "catalog" (("server_url" .= String "https://example.invalid/mcp") : fields)
+        update key entries = object ["type" .= String "configuration_update", "tools" .= object [key .= entries]]
+        removeMethod label name = update "remove" [mcp label ["name" .= String name]]
+        removeLookup = removeMethod "catalog" "lookup"
+        removeSearch = removeMethod "catalog" "search"
+        removeServer = update "remove" [mcp "catalog" []]
+        hosted key = update key [object ["definition" .= object
+          ["type" .= String "video_read", "execution" .= String "server"]]]
+        restoreServer = update "add" [object ["reference" .= mcp "catalog" []]]
+        names = [String "lookup", String "search"]
+        exemption = "require_approval" .= object ["never" .= object ["tool_names" .= [String "search"]]]
+        request fields changes = sixRoutes ["tools" .= [server fields], "input" .= changes]
+        checkChanges fields changes expected =
+          request fields changes `shouldBe` replicate 6 expected
+    let allowed = ["allowed_tools" .= names, exemption]
+    checkChanges allowed [removeSearch, hosted "add"] False
+    checkChanges allowed [removeLookup, hosted "add"] True
+    checkChanges allowed [hosted "add", removeLookup] False
+    checkChanges allowed [removeMethod "other" "lookup", hosted "add"] False
+    checkChanges allowed [removeMethod "catalog" "missing", hosted "add"] False
+    checkChanges allowed [removeLookup, hosted "add", restoreServer] False
+    checkChanges allowed [removeServer, hosted "add"] True
+    checkChanges allowed [removeSearch, hosted "replace"] True
+    checkChanges ["allowed_tools" .= names] [removeLookup, removeSearch, hosted "add"] True
+    checkChanges [] [removeLookup, removeSearch, hosted "add"] False
+    let filtered = ["allowed_tools" .= object ["tool_names" .= names, "read_only" .= True],
+                    "require_approval" .= object ["never" .= object
+                      ["tool_names" .= [String "search"], "read_only" .= True]]]
+    checkChanges filtered [removeLookup, hosted "add"] True
+    checkChanges filtered [removeSearch, hosted "add"] False
   it "validates returned function audio on HTTP, SSE and WebSockets" $ do
     event <- either fail pure (eitherDecode @Value (completion Null))
     case event of
