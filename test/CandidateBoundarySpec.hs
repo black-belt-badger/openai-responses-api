@@ -266,6 +266,15 @@ spec = do
     request ["allowed_tools" .= object ["tool_names" .= names], exemptions names] `shouldBe` replicate 6 True
     request ["allowed_tools" .= names, exemptions [String "search"]] `shouldBe` replicate 6 False
     request [exemptions names] `shouldBe` replicate 6 False
+    let readScope readOnly = object ["tool_names" .= names, "read_only" .= Bool readOnly]
+        readPolicy readOnly = "require_approval" .= object
+          ["always" .= readScope readOnly, "never" .= object ["tool_names" .= names]]
+    request ["allowed_tools" .= readScope True, readPolicy False] `shouldBe` replicate 6 True
+    request ["allowed_tools" .= readScope False, readPolicy True] `shouldBe` replicate 6 True
+    request ["allowed_tools" .= readScope True, readPolicy True] `shouldBe` replicate 6 False
+    request ["allowed_tools" .= names, readPolicy False] `shouldBe` replicate 6 False
+    request ["allowed_tools" .= readScope True, "require_approval" .= object
+      ["never" .= readScope False]] `shouldBe` replicate 6 False
   it "applies MCP method removals in order before enabling hosted video across all six routes" $ do
     let mcp label fields = object (["type" .= String "mcp", "server_label" .= String label] ++ fields)
         server fields = mcp "catalog" (("server_url" .= String "https://example.invalid/mcp") : fields)
@@ -324,6 +333,28 @@ spec = do
     checkChanges searchOnly [removeSearch, restoreServer, hosted "add"] True
     checkChanges searchOnly [removeSearch, restoreMethod "lookup", hosted "add"] False
     checkChanges filtered [removeServer, restoreMethod "search", hosted "add"] True
+    let discovered = ["require_approval" .= object
+          ["always" .= object ["tool_names" .= [String "lookup"]], "never" .= object []]]
+    checkChanges discovered [removeLookup, hosted "add"] True
+    checkChanges discovered [removeLookup, removeLookup, hosted "add"] True
+    checkChanges discovered [removeSearch, hosted "add"] False
+    checkChanges discovered [removeLookup, hosted "add", restoreMethod "lookup"] False
+    checkChanges discovered [removeLookup, hosted "add", restoreMethod "search"] True
+    let redefine fields = update "add" [object ["definition" .= server fields]]
+        approvalRequired = ["require_approval" .= String "always"]
+        refresh fields = [restoreMethod "lookup", redefine fields, removeServer,
+                          restoreMethod "lookup", hosted "add"]
+    checkChanges approvalRequired (refresh [noApproval]) True
+    checkChanges [noApproval] (refresh approvalRequired) False
+    checkChanges [noApproval] (refresh searchOnly) False
+    checkChanges approvalRequired [restoreMethod "lookup", redefine [noApproval], hosted "add"] True
+    checkChanges approvalRequired
+      [restoreMethod "lookup", redefine [noApproval], removeLookup, restoreMethod "lookup", hosted "add"] True
+    let replayTools fields = object ["type" .= String "additional_tools",
+          "role" .= String "developer", "tools" .= [server fields]]
+    checkChanges approvalRequired [restoreMethod "lookup", replayTools [noApproval], hosted "add"] True
+    checkChanges [noApproval]
+      [restoreMethod "lookup", replayTools approvalRequired, removeServer, restoreMethod "lookup", hosted "add"] False
     -- Server metadata must not change the result of an ordered method update.
     let metadata = ["name" .= String "catalog display name", "namespace" .= String "inventory"]
     checkChanges (metadata ++ allowed) [removeLookup, hosted "add"] True

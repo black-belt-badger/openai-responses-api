@@ -11,7 +11,7 @@ module OpenAI.Responses.Internal.Constraints
   ) where
 
 import Control.Monad (unless, when)
-import Data.Aeson (Key, Object, Value(..), toJSON, (.:))
+import Data.Aeson (Key, Object, Value(..), (.:))
 import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser)
@@ -211,105 +211,123 @@ increasingFrameTimes media =
     times = [n | Object frame <- arrayField media "frames",
                  Just (Number n) <- [KM.lookup "timestamp_seconds" frame]]
 
-mcpToolNames :: Object -> Maybe [Value]
-mcpToolNames scope = case KM.lookup "tool_names" scope of
-  Just (Array names) -> Just (toList names)
-  _ -> Nothing
+-- Discovery leaves the set open. A removal excludes a name even before
+-- discovery, while still allowing for other methods to exist.
+data MethodScope = NamedMethods [Value] | DiscoveredExcept [Value]
 
-mcpAllowedNames :: Object -> Maybe [Value]
-mcpAllowedNames fields = case KM.lookup "allowed_tools" fields of
-  Just (Array names) -> Just (toList names)
-  Just (Object scope) -> mcpToolNames scope
-  _ -> Nothing
+data ActiveTool = ActiveTool Value | ActiveMcp Value MethodScope
 
-requiresHandoff :: Value -> Bool
-requiresHandoff tool@(Object fields) = case tagOf tool of
-  Just "mcp" -> case KM.lookup "require_approval" fields of
-    Just (String "never") -> False
-    Just (Object filters) -> overlapsAlways filters || not (coversAll filters)
-    _ -> True
+methodScope :: Object -> MethodScope
+methodScope fields = case KM.lookup "allowed_tools" fields of
+  Just (Array names) -> NamedMethods (toList names)
+  Just (Object scope) -> filterNames scope
+  _ -> DiscoveredExcept []
+
+filterNames :: Object -> MethodScope
+filterNames fields = case KM.lookup "tool_names" fields of
+  Just (Array names) -> NamedMethods (toList names)
+  _ -> DiscoveredExcept []
+
+includesMethod :: MethodScope -> Value -> Bool
+includesMethod (NamedMethods names) name = name `elem` names
+includesMethod (DiscoveredExcept excluded) name = name `notElem` excluded
+
+scopesOverlap :: MethodScope -> MethodScope -> Bool
+scopesOverlap (NamedMethods names) scope = any (includesMethod scope) names
+scopesOverlap scope (NamedMethods names) = any (includesMethod scope) names
+scopesOverlap (DiscoveredExcept _) (DiscoveredExcept _) = True
+
+mcpRequiresHandoff :: Object -> MethodScope -> Bool
+mcpRequiresHandoff fields methods = any needsApproval applicable
+  where
+    allowed = case KM.lookup "allowed_tools" fields of
+      Just (Object scope) -> selectorField scope "read_only"
+      _ -> Nothing
+    applicable = [Bool readOnly | readOnly <- [False, True],
+                                  maybe True (== Bool readOnly) allowed]
+    needsApproval readOnly = case KM.lookup "require_approval" fields of
+      Just (String "never") -> False
+      Just (Object filters) ->
+        scopesOverlap methods (approvalScope filters "always" readOnly)
+          || not (coveredBy (approvalScope filters "never" readOnly))
+      _ -> not (coveredBy (NamedMethods []))
+    approvalScope filters key readOnly = case KM.lookup key filters of
+      Just (Object scope) | maybe True (== readOnly) (selectorField scope "read_only") ->
+        filterNames scope
+      _ -> NamedMethods []
+    coveredBy (DiscoveredExcept _) = True -- An approval filter cannot exclude names.
+    coveredBy (NamedMethods exempt) = case methods of
+      NamedMethods names -> all (`elem` exempt) names
+      DiscoveredExcept _ -> False
+
+requiresHandoff :: ActiveTool -> Bool
+requiresHandoff (ActiveMcp (Object fields) methods) = mcpRequiresHandoff fields methods
+requiresHandoff (ActiveTool tool@(Object fields)) = case tagOf tool of
   Just "tool_search" -> KM.lookup "execution" fields == Just (String "client")
   Just "shell" -> case KM.lookup "environment" fields >>= tagOf of
     Just "container_auto" -> False
     Just "container_reference" -> False
     _ -> True
   tag -> tag `elem` map Just ["function", "custom", "namespace", "computer", "computer_use_preview", "apply_patch"]
-  where
-    overlapsAlways filters = case KM.lookup "always" filters of
-      Just (Object scope) -> case mcpToolNames scope of
-        Just approved -> maybe (not (null approved)) (any (`elem` approved)) allowedNames
-        Nothing -> True
-      _ -> supplied filters "always"
-    coversAll filters = case KM.lookup "never" filters of
-      Just (Object scope) ->
-        subset allowedNames (mcpToolNames scope)
-          && maybe True (\readOnly -> allowedReadOnly == Just readOnly) (selectorField scope "read_only")
-      _ -> False
-    allowedNames = mcpAllowedNames fields
-    allowedReadOnly = case KM.lookup "allowed_tools" fields of
-      Just (Object scope) -> selectorField scope "read_only"
-      _ -> Nothing
-    subset _ Nothing = True
-    subset allowed (Just exempt) = maybe False (all (`elem` exempt)) allowed
 requiresHandoff _ = False
 
-removeActiveTool :: Value -> Value -> Maybe Value
+activate :: Value -> ActiveTool
+activate tool@(Object fields) | tagOf tool == Just "mcp" = ActiveMcp tool (methodScope fields)
+activate tool = ActiveTool tool
+
+activeValue :: ActiveTool -> Value
+activeValue (ActiveTool tool) = tool
+activeValue (ActiveMcp tool _) = tool
+
+mcpMethodReference :: Value -> Maybe Value
+mcpMethodReference ref@(Object fields) | tagOf ref == Just "mcp" = selectorField fields "name"
+mcpMethodReference _ = Nothing
+
+removeActiveTool :: ActiveTool -> Value -> Maybe ActiveTool
 removeActiveTool tool ref
-  | not (overlappingTools tool ref) = Just tool
-removeActiveTool (Object tool) ref@(Object selector)
-  | tagOf ref == Just "mcp", Just name <- selectorField selector "name"
-  , not (supplied tool "name") =
-      case KM.lookup "allowed_tools" tool of
-        Just (Array names) -> keepNames name id names
-        Just (Object scope) | Just (Array names) <- KM.lookup "tool_names" scope ->
-          keepNames name (\remaining -> Object (KM.insert "tool_names" remaining scope)) names
-        -- Discovery may still expose other methods when the names are unknown.
-        _ -> Just (Object tool)
+  | not (overlappingTools (activeValue tool) ref) = Just tool
+removeActiveTool (ActiveMcp tool methods) ref
+  | Just name <- mcpMethodReference ref = Just (ActiveMcp tool (exclude name methods))
   where
-    keepNames name wrap names = case filter (/= name) (toList names) of
-      [] -> Nothing
-      remaining -> Just (Object (KM.insert "allowed_tools" (wrap (toJSON remaining)) tool))
+    exclude name (NamedMethods names) = NamedMethods (filter (/= name) names)
+    exclude name scope@(DiscoveredExcept excluded)
+      | includesMethod scope name = DiscoveredExcept (name : excluded)
+      | otherwise = scope
 removeActiveTool _ _ = Nothing
 
-resolveToolReference :: [Value] -> Value -> Value
-resolveToolReference known ref = case find (sameTool ref) known of
-  Just tool -> tool
-  Nothing -> fromMaybe ref (resolveMcpMethod ref)
-  where
-    resolveMcpMethod (Object selector) | tagOf ref == Just "mcp" = do
-      name <- selectorField selector "name"
-      Object server <- find (sameTool (Object (KM.delete "name" selector))) known
-      if maybe True (elem name) (mcpAllowedNames server)
-        then
-          let names = toJSON [name]
-              scope = case KM.lookup "allowed_tools" server of
-                Just (Object fields) -> Object (KM.insert "tool_names" names fields)
-                _ -> names
-          in Just (Object (KM.insert "name" name (KM.insert "allowed_tools" scope server)))
-        else Nothing
-    resolveMcpMethod _ = Nothing
+resolveToolReference :: [Value] -> Value -> ActiveTool
+resolveToolReference known ref@(Object selector)
+  | Just name <- mcpMethodReference ref =
+      case find (sameTool (Object (KM.delete "name" selector))) known of
+        Just server@(Object fields) | includesMethod (methodScope fields) name ->
+          ActiveMcp server (NamedMethods [name])
+        -- Without a matching definition the method's approval policy is unknown.
+        _ -> ActiveMcp (Object (KM.delete "name" selector)) (NamedMethods [name])
+resolveToolReference known ref = activate (fromMaybe ref (find (sameTool ref) known))
 
--- References can restore a previously disabled definition, including its
--- execution mode. Keep that information separately from the active tools.
-applyToolUpdate :: [Value] -> [Value] -> Object -> ([Value], [Value])
-applyToolUpdate known active update = (additions ++ filter (not . superseded) known, next)
+-- Keep definitions independently of the active set so references can restore
+-- disabled tools. Method selections only belong to the active set.
+applyToolUpdate :: [Value] -> [ActiveTool] -> Object -> ([Value], [ActiveTool])
+applyToolUpdate known active update = (known', next)
   where
     replacing = KM.member "replace" update
-    entries = arrayField update (if replacing then "replace" else "add")
-    additions = mapMaybe entryTool entries
-    entryTool (Object entry) = case KM.lookup "definition" entry of
-      Just tool -> Just (definitionTool tool)
-      Nothing -> resolveToolReference known <$> KM.lookup "reference" entry
-    entryTool _ = Nothing
-    superseded tool = any (sameTool tool) additions
+    entries = [entry | Object entry <- arrayField update (if replacing then "replace" else "add")]
+    definitions = map definitionTool (mapMaybe (KM.lookup "definition") entries)
+    known' = definitions ++ filter (not . superseded definitions) known
+    references = mapMaybe (KM.lookup "reference") entries
+    additions = map activate definitions ++ map (resolveToolReference known') references
+    wholeTools = definitions ++ filter (not . isJust . mcpMethodReference) references
+    superseded tools tool = any (sameTool tool) tools
     next | replacing = additions
-         | otherwise = additions ++ foldl' remove (filter (not . superseded) active) (arrayField update "remove")
+         | otherwise = additions ++ foldl' remove retained (arrayField update "remove")
+    retained = filter (not . superseded wholeTools . activeValue) active
     remove tools ref = mapMaybe (`removeActiveTool` ref) tools
 
 videoTools :: Bool -> Object -> Parser ()
-videoTools beta request = validateActive initial >>= walk False initial initial (arrayField request "input")
+videoTools beta request = validateActive activeInitial >>= walk False initial activeInitial (arrayField request "input")
   where
     initial = map definitionTool (arrayField request "tools")
+    activeInitial = map activate initial
     walk _ _ _ [] _ = pure ()
     walk reset known active (item@(Object fields) : rest) mode = case tagOf item of
       Just "configuration_update" | Just (Object update) <- KM.lookup "tools" fields ->
@@ -317,7 +335,8 @@ videoTools beta request = validateActive initial >>= walk False initial initial 
         in validateActive active' >>= walk (reset || KM.member "replace" update) known' active' rest
       Just "additional_tools" ->
         let added = map definitionTool (arrayField fields "tools")
-            active' = added ++ active
+            updatedMcp tool = any (sameTool tool) (filter ((== Just "mcp") . tagOf) added)
+            active' = map activate added ++ filter (not . updatedMcp . activeValue) active
         in validateActive active' >>= walk reset (added ++ known) active' rest
       _ -> do
         when (supplied fields "content" && KM.lookup "role" fields == Just (String "user")
@@ -338,7 +357,7 @@ videoTools beta request = validateActive initial >>= walk False initial initial 
             "a fresh video reference requires video_read"
     checkReference _ _ _ _ = pure ()
 
-    validateActive tools = case [o | t@(Object o) <- tools, tagOf t == Just "video_read"] of
+    validateActive tools = case [o | ActiveTool t@(Object o) <- tools, tagOf t == Just "video_read"] of
       [] -> pure Nothing
       [tool] -> do
         let execution = KM.lookup "execution" tool

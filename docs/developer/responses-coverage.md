@@ -197,6 +197,15 @@ session state.
   A tunnel ID must match `^tunnel_[a-z0-9]{32}$` even if a second endpoint
   is present. The token-count `input` union has
   independent limits of 131,072 items or 10,485,760 characters.
+* Hosted video checks MCP approval against the active method scope.
+  At this pin, `MCPToolFilter` selects on both `tool_names` and `read_only`,
+  while `McpToolRefParam` selects a single method when `name` is supplied.
+  Removing a method from a discovered scope excludes that name. Other methods
+  may still be discovered, so any applicable approval requirement continues
+  to block hosted video. Method references use the latest known server definition.
+  Where the schema leaves approval-filter precedence unspecified, an applicable
+  `always` filter requires approval and every remaining active method needs an
+  applicable `never` exemption.
 * The inventory shows the snapshot's `ResponseSteerInputItem` union. Its description
   reserves function outputs for future use, and `ResponseSteerInput` narrows the
   referenced `UserMessageItemParam`. Both stable and beta `response.steer` accept
