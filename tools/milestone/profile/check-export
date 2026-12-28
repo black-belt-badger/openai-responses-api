@@ -30,6 +30,19 @@ jq -n --arg sha "$sha" --arg pins "$pins" '{
 export_one() { "$here/export-receipt" "$tmp" example cert client "$sha" "$pins" >/dev/null; }
 export_one < "$tmp/status"
 jq -e '.runId=="example" and .certificationRunId=="cert" and [.reviews[].verdict]==["pass","reject"]' "$tmp/example.json" >/dev/null
+# A legacy retry could save the same terminal in a new order before it
+# republished the file. The surviving receipt still supplies the original order.
+jq '.status.terminalResult.output.tests[] |= {report,name,verdict}' "$tmp/status" > "$tmp/reordered"
+prior=$(jq -c .status.terminalResult "$tmp/reordered")
+"$here/export-receipt" --check "$prior" "$tmp" example cert client "$sha" "$pins" \
+  < "$tmp/reordered" | cmp "$tmp/example.json" -
+# Even an equivalent replay must preserve the existing formatting.
+printf '\n' >> "$tmp/example.json"
+cp "$tmp/example.json" "$tmp/original"
+export_one < "$tmp/status"
+if jq '.status.terminalResult.output.failureDecision="pass"' "$tmp/status" | export_one 2>"$tmp/conflict"; then exit 1; fi
+grep -q 'Certification changed' "$tmp/conflict"
+cmp "$tmp/original" "$tmp/example.json"
 for edit in '.runId="other"' '.status.phase="suspended"' '.status.terminalResult.output.headRevision="other"' \
   '.status.terminalResult.output.deliveryRunId="other"' '.status.terminalResult.output.stage="api"' \
   '.status.terminalResult.status="failed"' '.status.metadata.deliveryReceipt={}' \

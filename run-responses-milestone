@@ -283,12 +283,12 @@ while :; do
     update_attempt "$(jq -n --argjson d "$delivery" --arg ref "$sourceBranch" '{delivery:$d,sourceBranch:$ref}')"
     certify
     if ! passed || [[ $pins != "$originalPins" ]]; then
-      update_attempt "$(jq -c '{evidence:.,open:false,disposition:"repair-or-repin"}' <<<"$evidence")"
+      update_attempt '{"open":false,"disposition":"repair-or-repin"}'
       break
     fi
     publish
-    edit --arg k "$key" --arg s "$stage" --arg sha "$sha" --arg run "$run" --arg cert "$cert" --argjson e "$evidence" '
-      (.attempts[]|select(.key==$k)) += {evidence:$e,open:false,disposition:"accepted"} |
+    edit --arg k "$key" --arg s "$stage" --arg sha "$sha" --arg run "$run" --arg cert "$cert" '
+      (.attempts[]|select(.key==$k)) += {open:false,disposition:"accepted"} |
       .accepted[$s]={sha:$sha,runId:$run,certificationRunId:$cert}'
     break
   done

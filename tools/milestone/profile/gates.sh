@@ -19,7 +19,8 @@ lock_state() {
 edit() { jq -e "$@" "$ledger" > "$state/new" && mv "$state/new" "$ledger"; }
 budget() { (( $(date +%s) < $(jq -r .deadline "$ledger") )) || hold 'time budget exhausted'; }
 update_attempt() {
-  edit --arg k "$key" --argjson data "$1" '(.attempts[]|select(.key==$k)) += $data'
+  # Together the terminal and its evidence can exceed the size of one argument.
+  edit --arg k "$key" --rawfile data /dev/stdin '(.attempts[]|select(.key==$k)) += ($data|fromjson)' <<<"$1"
   last=$(jq -ec --arg k "$key" '.attempts[]|select(.key==$k)' "$ledger")
 }
 file_hash() { sha256sum "$1" | cut -d' ' -f1; }
@@ -154,7 +155,7 @@ candidate_checkout() {
     hold "Changed certification checkout for $run"
 }
 certify() {
-  local certKey=$key-certify input=$state/$key-certify.input.json digest
+  local certKey=$key-certify input=$state/$key-certify.input.json digest terminal
   cert=$(jq -r '.certification.runId // empty' <<<"$last")
   [[ $(jq -r .certification.terminal.status <<<"$last") != failed ]] ||
     hold "Recorded certification failure for $cert"
@@ -180,14 +181,50 @@ certify() {
   fi
   [[ $cert != "$run" ]] || hold 'Delivery and certification require distinct runs'
   observe "$cert"
-  update_attempt "$(jq -c --argjson t "$(jq -c .status.terminalResult <<<"$status")" \
-    '{certification:(.certification+{terminal:$t})}' <<<"$last")"
-  export_certification
+  # A first terminal failure needs a record for --reject-failed, but it
+  # cannot replace a result already recorded or exported before a crash.
+  if [[ $(jq -r .status.terminalResult.status <<<"$status") == failed ]]; then
+    [[ ! -e $state/evidence/$run.json && ! -L $state/evidence/$run.json ]] &&
+      jq -e '.certification.terminal==null and .evidence==null' <<<"$last" >/dev/null ||
+      hold "Certification changed for $run/$cert"
+    terminal=$(jq -c .status.terminalResult <<<"$status")
+    update_attempt "$(jq -c --argjson t "$terminal" '{certification:(.certification+{terminal:$t})}' <<<"$last")"
+    hold "Recorded certification failure for $cert"
+  fi
+  export_certification record
 }
 export_certification() {
-  evidence=$("$profiles/export-receipt" "$state/evidence" "$run" "$cert" "$stage" "$sha" "$originalPins" <<<"$status") ||
+  local mode=${1:-verify} terminal prior recorded destination=$state/evidence/$run.json
+  local args=("$state/evidence" "$run" "$cert" "$stage" "$sha" "$originalPins")
+  terminal=$(jq -c .status.terminalResult <<<"$status")
+  prior=$(jq -c .certification.terminal <<<"$last")
+  # Check the ledger even when the evidence file needs to be recreated.
+  recorded=$(jq -c .evidence <<<"$last")
+  if [[ $prior != null ]] && ! jq -e --argjson t "$terminal" '.==$t' <<<"$prior" >/dev/null; then
+    # Older launchers saved the terminal before validating it. Only a pending
+    # attempt without either copy of the receipt can replace an invalid one.
+    [[ $mode == record && $recorded == null && ! -e $destination && ! -L $destination ]] &&
+      jq -e --arg k "$key" --arg r "$run" --arg c "$cert" '
+        . as $ledger |
+        .attempts[] | select(.key==$k and .runId==$r and .certification.runId==$c) |
+        .disposition==null and
+        (if $ledger.qualification==null then .open==true
+         else $ledger.qualification.runId==$r and ($ledger|has("qualified")|not) end)' "$ledger" >/dev/null ||
+      hold "Certification changed for $run/$cert"
+  elif [[ $prior != null ]]; then
+    # Keep the field order from the original certification on a matching replay.
+    terminal=$prior
+  fi
+  # Commit both records before publishing even the first receipt. If the
+  # export is interrupted, replay can check the result against the ledger.
+  if [[ $mode == record && ( $recorded == null || $prior == null ) ]]; then
+    evidence=$("$profiles/export-receipt" --check "$prior" "${args[@]}" "$recorded" <<<"$status") ||
+      hold "Missing or inconsistent native certification for $run/$cert"
+    if [[ $recorded == null ]]; then recorded=$evidence; fi
+    update_attempt "$(jq -c --argjson t "$terminal" --argjson e "$recorded" \
+      '{certification:(.certification+{terminal:$t}),evidence:$e}' <<<"$last")"
+  fi
+  evidence=$("$profiles/export-receipt" "${args[@]}" "$recorded" <<<"$status") ||
     hold "Missing or inconsistent native certification for $run/$cert"
-  jq -e --argjson result "$evidence" '.evidence==null or .evidence==$result' <<<"$last" >/dev/null ||
-    hold "Certification changed for $run/$cert"
 }
 passed() { jq -e 'all(.tests[],.reviews[]; .verdict=="pass")' <<<"$evidence" >/dev/null; }

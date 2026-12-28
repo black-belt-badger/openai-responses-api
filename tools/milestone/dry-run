@@ -5,6 +5,7 @@ here=$(cd "$(dirname "$0")" && pwd)
 launcher="$here/../../run-responses-milestone"
 # Isolate directories, repositories, credentials, hooks, and Git transport.
 root=$(mktemp -d "${TMPDIR:-/tmp}/responses-launcher.XXXXXXXX")
+root=$(realpath "$root")
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file
 export GIT_AUTHOR_NAME=Fixture GIT_AUTHOR_EMAIL=fixture@example.invalid
 export GIT_COMMITTER_NAME=$GIT_AUTHOR_NAME GIT_COMMITTER_EMAIL=$GIT_AUTHOR_EMAIL
@@ -23,6 +24,11 @@ IFS=$'\n\t'
 operation=${3:-}
 if [[ $operation == -c ]]; then operation=$5; fi
 case "${1:-} $operation" in
+  '-C remote')
+    if [[ ${4:-} == add && ${5:-} == origin && -e $FIXTURE/interrupt-origin && -d $2/.git ]]; then
+      rm "$FIXTURE/interrupt-origin"
+      exit 78
+    fi ;;
   '-C merge')
     if [[ -e $FIXTURE/interrupt-local-ff ]]; then rm "$FIXTURE/interrupt-local-ff"; exit 78; fi ;;
   '-C fetch'|'-C push'|'-C ls-remote')
@@ -65,11 +71,13 @@ fixture() {
   jq -n --argjson s "$stages" --arg replay "${REPLAY:-}" '{task:"Disposable qualification",profile:"responses-reviewed-v1",
     maxAttempts:(if $replay=="" then 4 else 1 end),maxSeconds:300,pollSeconds:1,stages:$s}' > "$FIXTURE/config.json"
 }
-invoke() {
+expect_exit() {
   local expected=$1 actual=0
-  "$launcher" "$FIXTURE/config.json" "$FIXTURE/state" >"$FIXTURE/stdout" 2>"$FIXTURE/stderr" || actual=$?
+  shift
+  "$@" >"$FIXTURE/stdout" 2>"$FIXTURE/stderr" || actual=$?
   if [[ $actual != "$expected" ]]; then cat "$FIXTURE/stderr" >&2; echo "Expected $expected, got $actual" >&2; exit 1; fi
 }
+invoke() { expect_exit "$1" "$launcher" "$FIXTURE/config.json" "$FIXTURE/state"; }
 order() {
   local actual
   actual=$(sed -E 's/^.*-(api|client|demo)-[0-9]+$/\1/' "$FIXTURE/submissions" | paste -sd, -)
@@ -86,8 +94,36 @@ fi
 fixture handoff
 invoke 0
 order api,client,demo
+ledger=$FIXTURE/state/ledger.json
+run=$(jq -er .accepted.api.runId "$ledger")
+cert=$(jq -er .accepted.api.certificationRunId "$ledger")
+receipt=$FIXTURE/state/evidence/$run.json
+cp "$ledger" "$FIXTURE/accepted"
+cp "$receipt" "$FIXTURE/evidence"
+cp "$FIXTURE/$cert.status" "$FIXTURE/original-cert"
+jq '.status.terminalResult.output.failureDecision="reject"' "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
+invoke 2
+grep -q 'Certification changed' "$FIXTURE/stderr"
+cmp "$FIXTURE/accepted" "$ledger"
+cmp "$FIXTURE/evidence" "$receipt"
+rm "$receipt"
+invoke 2
+cmp "$FIXTURE/accepted" "$ledger"
+[[ ! -e $receipt ]]
+# Isolate the ledger evidence check from the terminal comparison.
+jq 'del(.attempts[0].certification.terminal)' "$FIXTURE/accepted" > "$FIXTURE/evidence-only"
+cp "$FIXTURE/evidence-only" "$ledger"
+invoke 2
+grep -q 'Certification changed' "$FIXTURE/stderr"
+cmp "$FIXTURE/evidence-only" "$ledger"
+[[ ! -e $receipt ]]
+cp "$FIXTURE/accepted" "$ledger"
+cp "$FIXTURE/original-cert" "$FIXTURE/$cert.status"
 invoke 0
+cmp "$FIXTURE/evidence" "$receipt"
+cmp "$FIXTURE/accepted" "$ledger"
 order api,client,demo
+echo 'PASS changed certification preserves accepted evidence and only an identical replay restores a lost file'
 git -C "$FIXTURE/api" commit -q --allow-empty -m 'upstream correction'
 git -C "$FIXTURE/api" push -q origin HEAD
 invoke 0
@@ -95,12 +131,205 @@ order api,client,demo,api,client,demo
 jq -e '.accepted as $a | [.attempts[]|select(.runId==$a.demo.runId)][0].evidence.pins=={api:$a.api.sha,client:$a.client.sha}' "$FIXTURE/state/ledger.json" >/dev/null
 echo 'PASS stage order, exact pins, checkpoint reuse and upstream invalidation'
 
+fixture probe
+# Keep the fake native delivery and give the probe a separate private state.
+touch "$FIXTURE/lost-receipt"
+invoke 75
+mv "$FIXTURE/state" "$FIXTURE/delivery"
+run=run-$(cat "$FIXTURE/submissions")
+base=$(jq -er .stages.api.base "$FIXTURE/config.json")
+sha=$(jq -er .status.terminalResult.output.headRevision "$FIXTURE/$run.status")
+args=("$run" fixture/api 75 "$(cat "$FIXTURE/api-75.ref")" "$base" "$sha" "$FIXTURE/config.json")
+probe=$here/profile/qualify-pr
+state=$FIXTURE/state
+ledger=$state/ledger.json
+touch "$FIXTURE/interrupt-origin"
+expect_exit 78 "$probe" --check-delivery "${args[@]}" "$state"
+[[ ! -e $state/fetch && ! -e $FIXTURE/interrupt-origin ]]
+cp -a "$state" "$FIXTURE/legacy"
+expect_exit 0 "$probe" --check-delivery "${args[@]}" "$state"
+jq -e --slurpfile before "$FIXTURE/legacy/ledger.json" \
+  'del(.attempts[0].delivery,.attempts[0].terminal)==$before[0]' "$ledger" >/dev/null
+[[ $(git -C "$state/fetch" rev-parse FETCH_HEAD) == "$sha" ]]
+git init -q -b probe "$FIXTURE/legacy/fetch"
+touch "$FIXTURE/legacy/fetch/keep"
+expect_exit 1 "$probe" --check-delivery "${args[@]}" "$FIXTURE/legacy"
+grep -q 'move that directory aside' "$FIXTURE/stderr"
+rm "$FIXTURE/legacy/fetch/keep"
+expect_exit 0 "$probe" --check-delivery "${args[@]}" "$FIXTURE/legacy"
+cmp "$ledger" "$FIXTURE/legacy/ledger.json"
+[[ $(git -C "$FIXTURE/legacy/fetch" rev-parse FETCH_HEAD) == "$sha" && ! -e $FIXTURE/certifications ]]
+# Even when the enclosing repository has the right origin, leave it alone.
+mkdir -p "$FIXTURE/api/partial/fetch/.git"
+expect_exit 1 "$probe" --check-delivery "${args[@]}" "$FIXTURE/api/partial"
+grep -q 'move that directory aside' "$FIXTURE/stderr"
+[[ ! -e $FIXTURE/api/.git/FETCH_HEAD ]]
+echo 'PASS interrupted fetch initialization resumes, including a pristine older probe, and preserves unexpected files'
+
+# The terminal and evidence together can be larger than one Linux argument.
+touch "$FIXTURE/lost-cert"
+expect_exit 75 "$probe" "${args[@]}" "$state"
+cert=run-$(cat "$FIXTURE/certifications")
+# Reproduce the pending ledger from 1e6b99f with this probe's IDs. It saved the
+# run and terminal before the exporter rejected the missing failure report.
+jq --slurpfile reply "$FIXTURE/$cert.status" '
+  .attempts[0].certification += ($reply[0] |
+    {runId,terminal:(.status.terminalResult | del(.output.failureReport))})' "$ledger" > "$FIXTURE/pending"
+jq '.status.terminalResult.output.failureReport=("x"*70000)' "$FIXTURE/$cert.status" > "$FIXTURE/original-cert"
+cp "$FIXTURE/original-cert" "$FIXTURE/$cert.status"
+receipt=$state/evidence/$run.json
+interrupt_probe_publication() {
+  printf '#!/usr/bin/env bash\nexit 79\n' > "$root/bin/ln"
+  chmod +x "$root/bin/ln"
+  expect_exit 2 "$probe" "${args[@]}" "$state"
+  rm "$root/bin/ln"
+  grep -q 'Cannot publish receipt' "$FIXTURE/stderr"
+  [[ ! -e $receipt ]]
+}
+# Interrupt the first publication. A changed report with the same passing
+# verdict must not qualify the probe or recreate the missing receipt.
+interrupt_probe_publication
+jq -e --slurpfile native "$FIXTURE/original-cert" '(has("qualified")|not) and (.attempts[0] |
+  .certification.terminal==$native[0].status.terminalResult and
+  .certification.terminal.output.failureReport==.evidence.reviews[1].report)' "$ledger" >/dev/null
+cp "$ledger" "$FIXTURE/recorded"
+jq '.status.terminalResult.output.failureReport="different report"' "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
+expect_exit 2 "$probe" "${args[@]}" "$state"
+grep -q 'Certification changed' "$FIXTURE/stderr"
+cmp "$FIXTURE/recorded" "$ledger"
+[[ ! -e $receipt ]]
+cp "$FIXTURE/original-cert" "$FIXTURE/$cert.status"
+expect_exit 0 "$probe" "${args[@]}" "$state"
+jq -e --slurpfile saved "$FIXTURE/recorded" --slurpfile file "$receipt" \
+  '.qualified and del(.qualified)==$saved[0] and .attempts[0].evidence==$file[0]' "$ledger" >/dev/null
+cp "$ledger" "$FIXTURE/qualified"
+cp "$receipt" "$FIXTURE/evidence"
+for rewrite in '.status.terminalResult.output.failureDecision="reject"' \
+  '.status.terminalResult.output.pinsJson="{ }"' \
+  '.status.terminalResult={status:"failed",reason:"missing_evidence"}'; do
+  jq "$rewrite" "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
+  expect_exit 2 "$probe" "${args[@]}" "$state"
+  grep -q 'Certification changed' "$FIXTURE/stderr"
+  cmp "$FIXTURE/qualified" "$ledger"
+  cmp "$FIXTURE/evidence" "$receipt"
+done
+rm "$receipt"
+expect_exit 2 "$probe" "${args[@]}" "$state"
+cmp "$FIXTURE/qualified" "$ledger"
+[[ ! -e $receipt ]]
+# The native tests can arrive with their fields in a different order. The
+# restored receipt must still match the original bytes for this run.
+reorderTests='.status.terminalResult.output.tests[] |= (to_entries | reverse | from_entries)'
+jq "$reorderTests" "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
+expect_exit 0 "$probe" "${args[@]}" "$state"
+cmp "$FIXTURE/qualified" "$ledger"
+cmp "$FIXTURE/evidence" "$receipt"
+[[ $(wc -l < "$FIXTURE/certifications") == 1 ]]
+echo 'PASS qualification preserves the terminal and evidence together across changed verdicts and failures'
+
+# 1e6b99f saved the terminal, published the receipt, then committed evidence.
+# Stop before that last write and replay the same result in a different order.
+replay_legacy_receipt() {
+  local file
+  cp "$ledger" "$FIXTURE/complete"
+  cp "$receipt" "$FIXTURE/published"
+  jq "$reorderTests" "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
+  for file in present missing; do
+    jq 'del(.qualified,.attempts[0].evidence)' "$FIXTURE/complete" > "$ledger"
+    if [[ $file == missing ]]; then rm "$receipt"; fi
+    "$@"
+    cmp "$FIXTURE/complete" "$ledger"
+    cmp "$FIXTURE/published" "$receipt"
+  done
+}
+replay_legacy_receipt expect_exit 0 "$probe" "${args[@]}" "$state"
+echo 'PASS legacy probe preserves receipt bytes with and without the published file'
+
+# Neither existing copy of the receipt permits replacing even a malformed
+# terminal. A complete terminal is binding on its own, including a rejection.
+cp "$FIXTURE/pending" "$ledger"
+expect_exit 2 "$probe" "${args[@]}" "$state"
+cmp "$FIXTURE/pending" "$ledger"
+cmp "$FIXTURE/evidence" "$receipt"
+rm "$receipt"
+for edit in '.attempts[0].evidence=$receipt[0]' '.qualified=false' \
+  '.attempts[0].certification.terminal=($reply[0].status.terminalResult | .output.failureDecision="reject")'; do
+  jq --slurpfile receipt "$FIXTURE/evidence" --slurpfile reply "$FIXTURE/original-cert" \
+    "$edit" "$FIXTURE/pending" > "$FIXTURE/protected"
+  cp "$FIXTURE/protected" "$ledger"
+  expect_exit 2 "$probe" "${args[@]}" "$state"
+  grep -q 'Certification changed' "$FIXTURE/stderr"
+  cmp "$FIXTURE/protected" "$ledger"
+  [[ ! -e $receipt ]]
+done
+cp "$FIXTURE/pending" "$ledger"
+for edit in '.runId="other"' '.status.metadata.deliveryReceipt={}' \
+  '.status.terminalResult.output.failureReport=" "' '.status.terminalResult.output.headRevision="other"'; do
+  jq "$edit" "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
+  expect_exit 2 "$probe" "${args[@]}" "$state"
+  cmp "$FIXTURE/pending" "$ledger"
+  [[ ! -e $receipt ]]
+done
+cp "$FIXTURE/original-cert" "$FIXTURE/$cert.status"
+# Interrupt the link that publishes the replacement. The new terminal and
+# evidence must already be together in the ledger, with qualification pending.
+interrupt_probe_publication
+jq -e --slurpfile expected "$FIXTURE/qualified" '.==($expected[0]|del(.qualified))' "$ledger" >/dev/null
+expect_exit 0 "$probe" "${args[@]}" "$state"
+cmp "$FIXTURE/qualified" "$ledger"
+cmp "$FIXTURE/evidence" "$receipt"
+[[ $(wc -l < "$FIXTURE/certifications") == 1 ]]
+echo 'PASS pending legacy probe recovers only from a valid reply for the same run without prior evidence'
+
 fixture repair
 touch "$FIXTURE/reject-once"
+# Stop before the first result is committed, then after its receipt is
+# visible but before the launcher closes the rejected attempt.
+export REAL_MV
+REAL_MV=$(command -v mv)
+cat > "$root/bin/mv" <<'MV'
+#!/usr/bin/env bash
+set -euo pipefail
+if [[ $1 == "$FIXTURE/state/new" && $2 == "$FIXTURE/state/ledger.json" ]] &&
+   jq -e '.attempts[0].evidence!=null' "$1" >/dev/null; then
+  if [[ ! -e $FIXTURE/allow-record ]] || jq -e '.attempts[0].open==false' "$1" >/dev/null; then exit 78; fi
+fi
+exec "$REAL_MV" "$@"
+MV
+chmod +x "$root/bin/mv"
+invoke 78
+ledger=$FIXTURE/state/ledger.json
+run=$(jq -er .attempts[0].runId "$ledger")
+cert=$(jq -er .attempts[0].certification.runId "$ledger")
+receipt=$FIXTURE/state/evidence/$run.json
+jq -e '.attempts[0] | .open and .certification.terminal==null and .evidence==null' "$ledger" >/dev/null
+[[ ! -e $receipt ]]
+cp "$FIXTURE/state/new" "$FIXTURE/recorded"
+touch "$FIXTURE/allow-record"
+invoke 78
+cmp "$FIXTURE/recorded" "$ledger"
+cp "$FIXTURE/$cert.status" "$FIXTURE/original-cert"
+jq -e --slurpfile native "$FIXTURE/original-cert" --slurpfile file "$receipt" '
+  .accepted=={} and (.attempts[0] | .open and .certification.terminal==$native[0].status.terminalResult and
+    .evidence==$file[0] and .evidence.reviews[1].verdict=="reject")' "$ledger" >/dev/null
+replay_legacy_receipt invoke 78
+rm "$root/bin/mv"
+echo 'PASS legacy campaign preserves rejection bytes with and without the published file'
+mv "$receipt" "$FIXTURE/lost"
+jq '.status.terminalResult.output.failureDecision="pass"' "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
+invoke 2
+grep -q 'Certification changed' "$FIXTURE/stderr"
+cmp "$FIXTURE/recorded" "$ledger"
+order api
+base=$(jq -er .stages.api.base "$FIXTURE/config.json")
+[[ ! -e $receipt && $(git -C "$FIXTURE/api" rev-parse HEAD) == "$base" &&
+   $(git --git-dir="$FIXTURE/remotes/api.git" rev-parse refs/heads/1-work) == "$base" ]]
+jq "$reorderTests" "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
 invoke 0
+cmp "$FIXTURE/lost" "$receipt"
 order api,api,client,demo
 jq -e '.attempts[0].evidence.reviews[1].verdict=="reject" and .attempts[1].evidence.reviews[1].verdict=="pass"' "$FIXTURE/state/ledger.json" >/dev/null
-echo 'PASS rejection, repair and fresh approval'
+echo 'PASS interrupted first ledger commit, lost rejection receipt, repair and fresh approval'
 
 fixture budget
 touch "$FIXTURE/reject-always"
@@ -197,19 +426,25 @@ cp "$FIXTURE/$cert.status" "$FIXTURE/original-cert"
 "$here/profile/export-receipt" "$FIXTURE/state/evidence" "$run" "$cert" api \
   "$(jq -r .status.terminalResult.output.headRevision "$FIXTURE/original-cert")" '{}' \
   < "$FIXTURE/original-cert" >/dev/null
+receipt=$FIXTURE/state/evidence/$run.json
+printf '\n' >> "$receipt"
+cp "$receipt" "$FIXTURE/planted"
 for rewrite in '.runId="other"' '.status.terminalResult.output.deliveryRunId="other"' \
   '.status.terminalResult.output.headRevision="other"' '.status.terminalResult.output.stage="client"' \
   '.status.terminalResult.output.pinsJson="{\"api\":\"stale\"}"' '.status.terminalResult.output.tests=[]' \
   'del(.status.terminalResult.output.contractDecision)' '.status.terminalResult.output.failureReport=" "' \
-  '.status.terminalResult.output={report:"green CI, all approved"}'; do
+  '.status.terminalResult.output={report:"green CI, all approved"}' \
+  '.status.terminalResult.output.failureDecision="reject"'; do
   jq "$rewrite" "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
   invoke 2
   order api
-  jq -e '.accepted=={} and .attempts[0].open' "$FIXTURE/state/ledger.json" >/dev/null
+  cmp "$FIXTURE/planted" "$receipt"
+  jq -e '.accepted=={} and (.attempts[0] | .open and .certification.terminal==null and .evidence==null)' "$FIXTURE/state/ledger.json" >/dev/null
   [[ $(git -C "$FIXTURE/api" rev-parse HEAD) == "$(jq -r .stages.api.base "$FIXTURE/config.json")" ]]
 done
 cp "$FIXTURE/original-cert" "$FIXTURE/$cert.status"
 invoke 0
+cmp "$FIXTURE/planted" "$receipt"
 order api,client,demo
 jq -se '.[1]==.[2] and .[1].key==.[0].key+"-certify"' "$FIXTURE/requests" >/dev/null
 echo 'PASS interrupted observation, forged PR and certification receipts, lost certification submission'

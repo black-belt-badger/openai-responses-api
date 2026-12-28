@@ -34,11 +34,27 @@ jq -e --argjson id "$identity" '.qualification==$id' "$ledger" >/dev/null || die
 last=$(jq -c '.attempts[0]' "$ledger")
 key=$(jq -r .key <<<"$last")
 cwd=$state/fetch
-if [[ ! -e $cwd ]]; then
-  git init -q -b probe "$cwd"
-  git -C "$cwd" remote add origin "$origin"
+repair_fetch() {
+  die "Inspect $cwd. If it is only an interrupted probe, move that directory aside and retry with the same arguments. Preserve $ledger."
+}
+[[ ! -L $cwd && ! -L $cwd/.git ]] || repair_fetch
+# A partial .git must not inherit the origin of an enclosing checkout.
+if [[ ! -d $cwd/.git ]] || ! git --git-dir="$cwd/.git" remote get-url origin >/dev/null 2>&1; then
+  seed=$(mktemp -d "$state/.fetch.XXXXXXXX")
+  trap 'rm -rf -- "$seed"' EXIT
+  git init -q -b probe "$seed"
+  # Older probes initialized fetch in place. Only set aside a pristine
+  # repository interrupted before remote add. mv -T also accepts an empty dir.
+  if [[ -d $cwd/.git ]]; then
+    diff -qr --no-dereference "$seed" "$cwd" >/dev/null || repair_fetch
+    backup=$(mktemp -d "$state/.interrupted.XXXXXXXX")
+    mv -T "$cwd" "$backup/fetch"
+  fi
+  git -C "$seed" remote add origin "$origin"
+  mv -T "$seed" "$cwd" || repair_fetch
+  trap - EXIT
 fi
-check_origin
+(check_origin) || repair_fetch
 read_status "$run"
 admit_delivery
 [[ $sha == "$expectedSha" && $prId == "$expectedId" ]] || hold 'Native delivery differs from the requested PR or SHA'
@@ -53,6 +69,6 @@ read_status "$run"
 admit_delivery
 qualified=false
 if passed; then qualified=true; fi
-edit --argjson result "$evidence" --argjson ok "$qualified" '.attempts[0].evidence=$result | .qualified=$ok'
+edit --argjson ok "$qualified" '.qualified=$ok'
 "$qualified" || hold "Qualification rejected. Inspect $ledger"
 jq '{qualified,qualification,certificationRunId:.attempts[0].certification.runId,evidence:.attempts[0].evidence}' "$ledger"

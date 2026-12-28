@@ -3,28 +3,66 @@
 set -euo pipefail
 IFS=$'\n\t'
 umask 077
-[[ $# == 6 ]] || { echo 'Usage: export-receipt DIRECTORY DELIVERY_ID CERTIFICATION_ID STAGE SHA PINS_JSON' >&2; exit 1; }
+# Check the status against the saved terminal (null on first use) and any receipt.
+prior=null checkOnly=false
+if [[ ${1:-} == --check ]]; then
+  prior=$2 checkOnly=true
+  shift 2
+fi
+[[ $# == 6 || $# == 7 ]] || {
+  echo 'Usage: export-receipt [--check SAVED_TERMINAL_JSON] DIRECTORY DELIVERY_ID CERTIFICATION_ID STAGE SHA PINS_JSON [RECORDED_EVIDENCE_JSON]' >&2
+  exit 1
+}
 dir=$1 run=$2 cert=$3 stage=$4 sha=$5 pins=$6
 [[ $run =~ ^[a-zA-Z0-9_-]+$ && $cert =~ ^[a-zA-Z0-9_-]+$ && $run != "$cert" && $sha =~ ^[0-9a-f]{40}$ ]]
 tmp=$(mktemp "$dir/.receipt.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
-jq -se --arg run "$run" --arg cert "$cert" --arg s "$stage" --arg sha "$sha" --argjson pins "$pins" '
+jq -se --arg run "$run" --arg cert "$cert" --arg s "$stage" --arg sha "$sha" \
+  --argjson pins "$pins" --argjson recorded "${7-null}" --argjson prior "$prior" '
   def decision: .=="pass" or .=="reject";
   def report: type=="string" and test("\\S");
+  def valid_terminal:
+    try (.status=="succeeded" and (.output |
+      keys==["contractDecision","contractReport","deliveryRunId","failureDecision","failureReport",
+             "headRevision","pinsJson","stage","tests"] and
+      .deliveryRunId==$run and .headRevision==$sha and .stage==$s and (.pinsJson|fromjson)==$pins and
+      (.tests|type=="array" and (map(.name)|sort)==["dependency-pins","stack-test"]
+        and all(.[]; (.verdict|decision) and (.report|report))) and
+      (.contractDecision|decision) and (.contractReport|report) and
+      (.failureDecision|decision) and (.failureReport|report))) catch false;
   select(length==1) | .[0] |
-  select(.runId==$cert and .status.phase=="finished" and .status.terminalResult.status=="succeeded"
-    and .status.metadata.deliveryReceipt==null) |
-  .status.terminalResult.output |
-  select(keys==["contractDecision","contractReport","deliveryRunId","failureDecision","failureReport",
-                "headRevision","pinsJson","stage","tests"]) |
-  select(.deliveryRunId==$run and .headRevision==$sha and .stage==$s and (.pinsJson|fromjson)==$pins) |
-  select((.tests|type=="array" and (map(.name)|sort)==["dependency-pins","stack-test"]
-    and all(.[]; (.verdict|decision) and (.report|report))) and
-    (.contractDecision|decision) and (.contractReport|report) and
-    (.failureDecision|decision) and (.failureReport|report)) |
+  select(.runId==$cert and .status.phase=="finished" and .status.metadata.deliveryReceipt==null
+    and (.status.terminalResult|valid_terminal)) |
+  # Older launchers could publish before recording evidence. A matching
+  # terminal preserves the test field order used for that first receipt.
+  .status.terminalResult |
+  if .==$prior then $prior
+  elif ($prior|valid_terminal) then error("Certification changed for \($run)/\($cert)")
+  else . end |
+  .output |
   {runId:$run,certificationRunId:$cert,stage:$s,sha:$sha,pins:$pins,tests,
    reviews:[{role:"contract",reviewer:"contract",verdict:.contractDecision,report:.contractReport},
-            {role:"failure",reviewer:"failure",verdict:.failureDecision,report:.failureReport}]}
+            {role:"failure",reviewer:"failure",verdict:.failureDecision,report:.failureReport}]} |
+  # JSON equality ignores field order. Restore the order recorded in the ledger.
+  if $recorded==null then .
+  elif .==$recorded then $recorded
+  else error("Certification changed for \($run)/\($cert)") end
 ' > "$tmp"
+destination=$dir/$run.json
+check_existing() {
+  [[ -f $destination && ! -L $destination ]] &&
+    jq -se 'select(length == 2 and .[0] == .[1]) | .[1]' "$tmp" "$destination" ||
+    { echo "Certification changed for $run/$cert" >&2; exit 1; }
+}
+if "$checkOnly"; then
+  # Backfill missing ledger evidence in the published receipt's field order.
+  if [[ -e $destination || -L $destination ]]; then
+    check_existing
+    exit 0
+  fi
+elif ! ln -T "$tmp" "$destination" 2>/dev/null; then
+  # Never replace a receipt, including one created since the ledger check.
+  [[ -e $destination || -L $destination ]] || { echo "Cannot publish receipt $destination" >&2; exit 1; }
+  check_existing >/dev/null
+fi
 cat "$tmp"
-mv -T "$tmp" "$dir/$run.json"

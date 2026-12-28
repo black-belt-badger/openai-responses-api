@@ -11,3 +11,13 @@ The disposable exercise omitted native PR finalization. On #75, ZeroShot 17.6.2 
 An offline replay deleted a destination between the last check and the atomic push. Git recreated it and the launcher released the next stage. The launcher now checks the old IDs from the push connection in a pre-push hook. Recovery also rechecks the target and native profile before reusing a saved submission, and records subsequent unconfirmed PRs separately from the original #75 mapping.
 
 In a disposable replay, the first unconfirmed client delivery left both numbered tips at the attempt base. Rejection incorrectly required them to match the failed PR because the stage had no preserved PR. Only the original synchronized #75 ledger needs that exception. The client replay now rejects once and retries from the base while leaving the failed PR untouched.
+
+Qualification of #76 at 1e6b99f passed the contract review. The failure reviewer reproduced an interrupted probe with no origin and a changed verdict overwriting accepted evidence before the ledger check. Offline recovery tests now interrupt origin setup and replay conflicting status with and without the exported file. The launcher checks prior results before publication and records the validated terminal and evidence together.
+
+The initial repair also protected an incomplete terminal saved by 1e6b99f before validation. An offline probe missing the failure report could never resume. Recovery now checks the saved terminal against the same receipt rules as the fresh result and requires a pending attempt with neither copy of the evidence.
+
+Reviewers interrupted the first ledger update after a rejection receipt appeared. Losing that file let a changed verdict advance the same run. Both the probe and campaign now commit the validated pair before publishing any receipt. The offline fixtures interrupt the ledger update and receipt publication separately.
+
+Replaying #76 with the fields of each test result in a different order passed the JSON comparison but changed the restored receipt's checksum. After validating the replay, the exporter now writes the matching ledger evidence in its original field order. The probe and campaign fixtures compare the restored bytes with the original receipt.
+
+Interrupting 1e6b99f after publication but before the ledger recorded evidence exposed the same ordering problem on upgrade. The probe and campaign now retain the matching saved terminal and recover the original field order from the published receipt, or from the terminal if the file is gone. Offline replay restored the original #76 checksum and kept the rejection binding.

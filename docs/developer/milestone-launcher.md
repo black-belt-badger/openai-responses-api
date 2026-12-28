@@ -5,11 +5,19 @@
 1. `responses-reviewed-v1` implements, reviews and delivers a native PR to `main`. Its graph and runtime come unchanged from the base PR profile. On ZeroShot 17.6.2 the launcher requires the finished success output to equal `status.metadata.deliveryReceipt`. Both records must identify the same v2 ready PR, repository, target, ID, links and head SHA. The old graph added review fields to that output and finished with `delivery_unconfirmed` on [#75](https://github.com/black-belt-badger/openai-responses-api/pull/75).
 2. The launcher checks the live GitHub PR and fetches its branch. It starts `responses-certify-v1` from a private checkout of that exact object. This graph has no delivery node. A script tests a Git archive of the SHA. Separate contract and failure reviewers receive distinct briefs in fresh sessions. Each writes one report and one typed verdict signal. The graph binds the delivery run ID, SHA, stage and pins directly from its input.
 
-The coordinator reads both runs through `zeroshot status`. It matches the certification run ID to the submitted intent and requires both named tests and both verdicts to pass. It exports the validated result to `STATE-DIRECTORY/evidence/DELIVERY_RUN_ID.json` atomically. Pre-existing files, worker summaries and CI status cannot approve a revision.
+The coordinator reads both runs through `zeroshot status`. It matches the certification run ID to the submitted intent and requires both named tests and both verdicts to pass. Pre-existing files, worker summaries and CI status cannot approve a revision.
+
+The coordinator and PR probe validate the native result and check any existing receipt before recording it. They save the terminal and evidence together in one atomic ledger update, including on the first rejection. Only then do they publish `STATE-DIRECTORY/evidence/DELIVERY_RUN_ID.json`.
+
+If publication is interrupted, retry with the same arguments. A matching replay leaves an existing receipt untouched. If the file is missing, the launcher restores it from the ledger so the bytes stay the same even when the native test results list their fields in a different order. A mismatch with the recorded terminal, evidence or file stops the run and preserves the existing records. If an older launcher already wrote conflicting records, preserve them for inspection and reconcile them against the original native status before retrying.
+
+An older launcher could publish the receipt before saving the evidence in the ledger. On retry, both commands check fresh status against the saved terminal and fill in the missing evidence from the matching receipt. If the file is gone, they reconstruct it using the saved terminal's field order.
+
+An older launcher could save an incomplete terminal before receipt validation. For an open attempt or an unfinished probe with no evidence in the ledger or on disk, the launcher can replace an invalid terminal with a fully validated result from the same certification run. Validated results, including rejections, and recorded run failures remain binding.
 
 ## Install from the reviewed launcher checkout
 
-Use Linux with Bash, Git, jq, coreutils, flock, authenticated GitHub CLI access and the local ZeroShot 17.6.2 wrapper. The base profile must use native PR delivery and have separate acceptance and code agents. Check its credentials, provider policy, runtime and spend limits before authorizing any runs. The certification agents inherit those reviewer settings. Use Ruby with YAML, Stack 3.11.1, GHC 9.10.3 and cached dependencies for offline tests. Disable hosted SDK tests.
+Use Linux with Bash, Git, jq, coreutils, diffutils, flock, authenticated GitHub CLI access and the local ZeroShot 17.6.2 wrapper. The base profile must use native PR delivery and have separate acceptance and code agents. Check its credentials, provider policy, runtime and spend limits before authorizing any runs. The certification agents inherit those reviewer settings. Use Ruby with YAML, Stack 3.11.1, GHC 9.10.3 and cached dependencies for offline tests. Disable hosted SDK tests.
 
 On Daedalus use Expansion for managed worktrees, campaign data and private verification scratch. Run the following in a Bash shell from this checkout.
 
@@ -61,7 +69,9 @@ Only the following command submits the independent certification. Use it when th
 tools/milestone/profile/qualify-pr "${args[@]}"
 ```
 
-Require exit zero **and** `qualified: true` from the full command. Check the two IDs and four results in `$probe/ledger.json`. A changed PR or missing evidence stops qualification. Reuse the exact arguments and directory on interruption. The probe uses a one-day observation deadline. The delivery-only mode does not produce a qualification. The failed #75 run cannot be used as successful native evidence.
+Require exit zero **and** `qualified: true` from the full command. Check the two IDs and four results in `$probe/ledger.json`. A changed PR or missing native evidence stops qualification. Reuse the exact arguments and directory on interruption. The probe uses a one-day observation deadline. The delivery-only mode does not produce a qualification. The failed #75 run cannot be used as successful native evidence.
+
+The probe prepares `fetch` with its origin before putting it in place. Retry also recovers an empty `fetch` or a pristine `git init -b probe` left by an older probe. It saves the latter under `$probe/.interrupted.*/fetch`. If initialization still fails, inspect `$probe/fetch` and its origin. Only if you confirm it is disposable probe data, move that directory aside and retry with the same arguments. Keep the ledger, inputs, certification checkout and evidence in place.
 
 ## Campaign configuration and placement
 
