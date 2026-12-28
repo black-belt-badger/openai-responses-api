@@ -234,52 +234,56 @@ applyToolUpdate known active update = (additions ++ filter (not . superseded) kn
          | otherwise = additions ++ filter (\tool -> not (superseded tool || removed tool)) active
 
 videoTools :: Bool -> Object -> Parser ()
-videoTools beta request = validateActive initial >>= walk initial initial (arrayField request "input")
+videoTools beta request = validateActive initial >>= walk False initial initial (arrayField request "input")
   where
     initial = arrayField request "tools"
-    walk _ _ [] _ = pure ()
-    walk known active (item@(Object fields) : rest) mode = case tagOf item of
+    walk _ _ _ [] _ = pure ()
+    walk reset known active (item@(Object fields) : rest) mode = case tagOf item of
       Just "configuration_update" | Just (Object update) <- KM.lookup "tools" fields ->
         let (known', active') = applyToolUpdate known active update
-        in validateActive active' >>= walk known' active' rest
+        in validateActive active' >>= walk (reset || KM.member "replace" update) known' active' rest
       Just "additional_tools" ->
         let added = arrayField fields "tools"
             active' = added ++ active
-        in validateActive active' >>= walk (added ++ known) active' rest
+        in validateActive active' >>= walk reset (added ++ known) active' rest
       _ -> do
         when (supplied fields "content" && KM.lookup "role" fields == Just (String "user")
               && tagOf item `elem` [Nothing, Just "message"]) $
-          mapM_ (checkReference mode) (arrayField fields "content")
-        walk known active rest mode
-    walk known active (_ : rest) mode = walk known active rest mode
+          mapM_ (checkReference reset active mode) (arrayField fields "content")
+        walk reset known active rest mode
+    walk reset known active (_ : rest) mode = walk reset known active rest mode
 
-    checkReference mode part@(Object fields) | tagOf part == Just "input_video_reference" = do
+    checkReference reset active mode part@(Object fields) | tagOf part == Just "input_video_reference" = do
       check (not (supplied request "conversation")) "video references cannot be used with a conversation"
+      validateVideoRequest active (KM.lookup "execution" fields)
       case mode of
         Just execution ->
           check (KM.lookup "execution" fields == Just execution)
             "video_read and each new video reference must have matching execution"
         Nothing ->
-          check (supplied request "previous_response_id")
+          check (not reset && supplied request "previous_response_id")
             "a fresh video reference requires video_read"
-    checkReference _ _ = pure ()
+    checkReference _ _ _ _ = pure ()
 
     validateActive tools = case [o | t@(Object o) <- tools, tagOf t == Just "video_read"] of
       [] -> pure Nothing
       [tool] -> do
         let execution = KM.lookup "execution" tool
-        when (execution == Just (String "server")) $ do
-          check (not (any requiresHandoff tools)) "hosted video_read cannot use a client-handoff tool"
-          case KM.lookup "multi_agent" request of
-            Just (Object config) | beta -> check (KM.lookup "enabled" config /= Just (Bool True))
-              "hosted video_read cannot use multi-agent mode"
-            _ -> pure ()
-        when (KM.lookup "background" request == Just (Bool True)) $ do
-          check (KM.lookup "store" request == Just (Bool False)) "background video_read requires store=false"
-          check (not (supplied request "previous_response_id")) "background video_read requires inline history"
-        check (not (supplied request "conversation")) "video_read cannot be used with a conversation"
+        validateVideoRequest tools execution
         pure execution
       _ -> fail "video_read can only be supplied once"
+
+    validateVideoRequest tools execution = do
+      when (execution == Just (String "server")) $ do
+        check (not (any requiresHandoff tools)) "hosted video_read cannot use a client-handoff tool"
+        case KM.lookup "multi_agent" request of
+          Just (Object config) | beta -> check (KM.lookup "enabled" config /= Just (Bool True))
+            "hosted video_read cannot use multi-agent mode"
+          _ -> pure ()
+      when (KM.lookup "background" request == Just (Bool True)) $ do
+        check (KM.lookup "store" request == Just (Bool False)) "background video_read requires store=false"
+        check (not (supplied request "previous_response_id")) "background video_read requires inline history"
+      check (not (supplied request "conversation")) "video_read cannot be used with a conversation"
 
 -- Each endpoint field is optional, but the request must supply one of them.
 mcpEndpoint :: Object -> Parser ()

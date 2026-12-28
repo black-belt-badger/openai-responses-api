@@ -113,11 +113,14 @@ terminalStatus o expected = do
   completionFields response expected
 
 completionFields :: Object -> Text -> Parser ()
-completionFields response status = when (status == "completed") $ do
-  check (KM.lookup "error" response `elem` [Nothing, Just Null])
-    "a completed response cannot carry an error"
-  check (KM.lookup "incomplete_details" response `elem` [Nothing, Just Null])
-    "a completed response cannot carry incomplete details"
+completionFields response status
+  | status == "completed" = do
+      check (KM.lookup "error" response `elem` [Nothing, Just Null])
+        "a completed response cannot carry an error"
+      check (KM.lookup "incomplete_details" response `elem` [Nothing, Just Null])
+        "a completed response cannot carry incomplete details"
+  | otherwise = check (KM.lookup "completed_at" response `elem` [Nothing, Just Null])
+      "only a completed response can carry a completion timestamp"
 
 completionSnapshot :: Object -> Parser ()
 completionSnapshot o = when (KM.member "status" o) (o .: "status" >>= completionFields o)

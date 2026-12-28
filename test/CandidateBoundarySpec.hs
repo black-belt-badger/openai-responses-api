@@ -163,3 +163,38 @@ spec = do
         actual body = [accepts @R.TokenCountsBody body, accepts @R.BetaTokenCountsBody body]
     actual (request "add") `shouldBe` [False, False]
     actual (request "replace") `shouldBe` [False, False]
+  it "applies video restrictions to inherited tools and respects explicit replacement" $ do
+    let video mode key = object ["role" .= String "user", "content" .=
+          [object ["type" .= String "input_video_reference", "execution" .= String mode, key .= String "file1"]]]
+        client = video "client" "video_id"
+        server = video "server" "file_id"
+        prior = "previous_response_id" .= String "resp_prior"
+        tool = object ["type" .= String "video_read", "execution" .= String "client"]
+        update entries = object ["type" .= String "configuration_update",
+                                 "tools" .= object ["replace" .= entries]]
+    take 2 (sixRoutes [prior, "background" .= True, "store" .= False, "input" .= [client]])
+      `shouldBe` [False, False]
+    let fields = [prior, "multi_agent" .= object ["enabled" .= True], "input" .= [server]]
+    accepts @R.BetaCreateResponse (object fields) `shouldBe` False
+    accepts @R.BetaResponsesClientEvent (object (("type" .= String "response.create") : fields))
+      `shouldBe` False
+    sixRoutes [prior, "tools" .= [tool], "input" .= [update ([] :: [Value]), client]]
+      `shouldBe` replicate 6 False
+    sixRoutes [prior, "input" .= [update [object ["definition" .= tool]], client]]
+      `shouldBe` replicate 6 True
+  it "rejects a completion timestamp on incomplete HTTP, SSE and WebSocket responses" $ do
+    event <- either fail pure (eitherDecode @Value (completion Null))
+    case event of
+      Object envelope | Just (Object response) <- KM.lookup "response" envelope -> do
+        let partial = KM.insert "status" (String "incomplete") $
+              KM.insert "incomplete_details" (object ["reason" .= String "steered"]) response
+            checkBody body = do
+              let snapshot = Object body
+                  stream = Object (KM.insert "type" (String "response.incomplete") $
+                                    KM.insert "response" snapshot envelope)
+              pure [accepts @R.Response snapshot, accepts @R.BetaResponse snapshot,
+                    accepts @R.ResponseStreamEvent stream, accepts @R.BetaResponseStreamEvent stream,
+                    accepts @R.ResponsesServerEvent stream, accepts @R.BetaResponsesServerEvent stream]
+        checkBody partial `shouldReturn` replicate 6 True
+        checkBody (KM.insert "completed_at" (Number 2) partial) `shouldReturn` replicate 6 False
+      _ -> expectationFailure "expected completion fixture with response object"
