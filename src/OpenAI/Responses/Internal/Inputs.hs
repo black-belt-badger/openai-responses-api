@@ -87,9 +87,23 @@ module OpenAI.Responses.Internal.Inputs
   , mkInputTextContentParam
   , ReplayMessage(..)
   , mkReplayMessage
+  , ReplayComputerToolCall(..)
+  , mkReplayComputerToolCall
+  , ReplayWebSearchToolCallAction(..)
+  , ReplayWebSearchToolCall(..)
+  , mkReplayWebSearchToolCall
+  , ReplayFunctionToolCall(..)
+  , mkReplayFunctionToolCall
+  , ReplayCodeInterpreterToolCallOutputsValueElement(..)
+  , ReplayCodeInterpreterToolCall(..)
+  , mkReplayCodeInterpreterToolCall
+  , ReplayMCPToolCall(..)
+  , mkReplayMCPToolCall
   , CustomToolCallOutputItemParamOutput(..)
   , CustomToolCallOutputItemParam(..)
   , mkCustomToolCallOutputItemParam
+  , ReplayCustomToolCall(..)
+  , mkReplayCustomToolCall
   , Item(..)
   , ItemReferenceParamTypeValue(..)
   , ItemReferenceParam(..)
@@ -145,7 +159,11 @@ module OpenAI.Responses.Internal.Inputs
   , ToolSearchOutputNamespaceToolParamToolsElement(..)
   , ToolSearchOutputNamespaceToolParam(..)
   , mkToolSearchOutputNamespaceToolParam
+  , ReturnedSearchNamespaceMember(..)
+  , ReturnedSearchNamespace(..)
+  , mkReturnedSearchNamespace
   , ToolSearchOutputTool(..)
+  , ReturnedSearchTool(..)
   , VideoDimensionsParam(..)
   , mkVideoDimensionsParam
   , VideoFrameOptionsParam(..)
@@ -397,6 +415,7 @@ instance FromJSON ClientVideoReferenceParam where
     literal o "type" "input_video_reference"
     literal o "execution" "client"
     limits o "video_id" (Just (1)) (Just (64)) False
+    Constraints.utf8Limit 64 o "video_id"
     closed o ["type", "execution", "video_id", "prompt_cache_breakpoint"]
     ClientVideoReferenceParam <$> o .: "video_id"
       <*> field o "prompt_cache_breakpoint"
@@ -441,6 +460,7 @@ instance ToJSON ClockCallOutputItemParam where
 instance FromJSON ClockCallOutputItemParam where
   parseJSON = withObject "ClockCallOutputItemParam" $ \o -> do
     literal o "type" "clock_call_output"
+    Constraints.utcField True o "output"
     ClockCallOutputItemParam <$> o .: "id"
       <*> o .: "call_id"
       <*> o .: "output"
@@ -549,6 +569,7 @@ instance ToJSON CurrentTimeReminderItemParam where
 instance FromJSON CurrentTimeReminderItemParam where
   parseJSON = withObject "CurrentTimeReminderItemParam" $ \o -> do
     literal o "type" "current_time_reminder"
+    Constraints.utcField True o "current_time"
     CurrentTimeReminderItemParam <$> o .: "id"
       <*> o .: "current_time"
       <*> pure (extras o ["type", "id", "current_time"])
@@ -737,6 +758,7 @@ instance FromJSON FunctionCallOutputItemParam where
     literal o "type" "function_call_output"
     limits o "name" (Just (1)) (Just (128)) False
     limits o "namespace" (Just (1)) (Just (128)) False
+    Constraints.identifierField "_-" o "namespace"
     FunctionCallOutputItemParam <$> field o "id"
       <*> field o "call_id"
       <*> o .: "output"
@@ -955,6 +977,8 @@ instance FromJSON HostedVideoReferenceParam where
     literal o "type" "input_video_reference"
     literal o "execution" "server"
     limits o "file_id" (Just (1)) (Just (64)) False
+    Constraints.utf8Limit 64 o "file_id"
+    Constraints.fileIdField o "file_id"
     closed o ["type", "execution", "file_id", "prompt_cache_breakpoint"]
     HostedVideoReferenceParam <$> o .: "file_id"
       <*> field o "prompt_cache_breakpoint"
@@ -1035,9 +1059,10 @@ instance ToJSON InputAudioUrlParam where
     ]
 instance FromJSON InputAudioUrlParam where
   parseJSON = withObject "InputAudioUrlParam" $ \o -> do
-    Constraints.audioFormat o
     literal o "type" "input_audio"
     limits o "audio_url" Nothing (Just (52428800)) False
+    Constraints.uriField o "audio_url"
+    Constraints.audioFormat o
     InputAudioUrlParam <$> o .: "audio_url"
       <*> field o "format"
       <*> field o "prompt_cache_breakpoint"
@@ -1086,6 +1111,7 @@ instance FromJSON InputFileContentParam where
   parseJSON = withObject "InputFileContentParam" $ \o -> do
     literal o "type" "input_file"
     limits o "file_data" Nothing (Just (73400320)) False
+    Constraints.uriField o "file_url"
     InputFileContentParam <$> field o "file_id"
       <*> field o "filename"
       <*> field o "file_data"
@@ -1116,6 +1142,7 @@ instance FromJSON InputImageContentParamAutoParam where
   parseJSON = withObject "InputImageContentParamAutoParam" $ \o -> do
     literal o "type" "input_image"
     limits o "image_url" Nothing (Just (20971520)) False
+    Constraints.uriField o "image_url"
     InputImageContentParamAutoParam <$> field o "image_url"
       <*> field o "file_id"
       <*> field o "detail"
@@ -1278,6 +1305,206 @@ instance FromJSON ReplayMessage where
 mkReplayMessage :: Text -> [RequestOutputMessageContent] -> OutputMessageStatus -> ReplayMessage
 mkReplayMessage v1 v2 v3 = ReplayMessage v1 v2 Omitted v3 mempty
 
+data ReplayComputerToolCall = ReplayComputerToolCall
+  { replayComputerToolCallType :: ComputerToolCallType
+  , replayComputerToolCallId :: Text
+  , replayComputerToolCallCallId :: Text
+  , replayComputerToolCallAction :: Optional RequestComputerAction
+  , replayComputerToolCallActions :: Optional RequestComputerActionList
+  , replayComputerToolCallPendingSafetyChecks :: [ComputerCallSafetyCheckParam]
+  , replayComputerToolCallStatus :: ComputerToolCallStatus
+  , replayComputerToolCallExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON ReplayComputerToolCall where
+  toJSON x = build (replayComputerToolCallExtra x)
+    [ required "type" (replayComputerToolCallType x)
+    , required "id" (replayComputerToolCallId x)
+    , required "call_id" (replayComputerToolCallCallId x)
+    , optional "action" (replayComputerToolCallAction x)
+    , optional "actions" (replayComputerToolCallActions x)
+    , required "pending_safety_checks" (replayComputerToolCallPendingSafetyChecks x)
+    , required "status" (replayComputerToolCallStatus x)
+    ]
+instance FromJSON ReplayComputerToolCall where
+  parseJSON = withObject "ReplayComputerToolCall" $ \o -> do
+    ReplayComputerToolCall <$> o .: "type"
+      <*> o .: "id"
+      <*> o .: "call_id"
+      <*> field o "action"
+      <*> field o "actions"
+      <*> o .: "pending_safety_checks"
+      <*> o .: "status"
+      <*> pure (extras o ["type", "id", "call_id", "action", "actions", "pending_safety_checks", "status"])
+
+mkReplayComputerToolCall :: ComputerToolCallType -> Text -> Text -> [ComputerCallSafetyCheckParam] -> ComputerToolCallStatus -> ReplayComputerToolCall
+mkReplayComputerToolCall v1 v2 v3 v4 v5 = ReplayComputerToolCall v1 v2 v3 Omitted Omitted v4 v5 mempty
+
+data ReplayWebSearchToolCallAction = ReplayWebSearchToolCallActionSearch WebSearchActionSearch
+  | ReplayWebSearchToolCallActionOpenPage WebSearchActionOpenPage
+  | ReplayWebSearchToolCallActionFindInPage WebSearchActionFind deriving (Eq, Show)
+instance ToJSON ReplayWebSearchToolCallAction where
+  toJSON x = case x of
+    ReplayWebSearchToolCallActionSearch y -> toJSON y
+    ReplayWebSearchToolCallActionOpenPage y -> toJSON y
+    ReplayWebSearchToolCallActionFindInPage y -> toJSON y
+instance FromJSON ReplayWebSearchToolCallAction where
+  parseJSON x = withObject "ReplayWebSearchToolCallAction" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "search" -> ReplayWebSearchToolCallActionSearch <$> parseJSON x
+      "open_page" -> ReplayWebSearchToolCallActionOpenPage <$> parseJSON x
+      "find_in_page" -> ReplayWebSearchToolCallActionFindInPage <$> parseJSON x
+      _ -> fail "unrecognized ReplayWebSearchToolCallAction") x
+
+data ReplayWebSearchToolCall = ReplayWebSearchToolCall
+  { replayWebSearchToolCallId :: Text
+  , replayWebSearchToolCallStatus :: WebSearchCallStatus
+  , replayWebSearchToolCallAction :: Optional ReplayWebSearchToolCallAction
+  , replayWebSearchToolCallResults :: Optional RequestResults
+  , replayWebSearchToolCallExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON ReplayWebSearchToolCall where
+  toJSON x = build (replayWebSearchToolCallExtra x)
+    [ required "id" (replayWebSearchToolCallId x)
+    , required "type" ("web_search_call" :: Text)
+    , required "status" (replayWebSearchToolCallStatus x)
+    , optional "action" (replayWebSearchToolCallAction x)
+    , optional "results" (replayWebSearchToolCallResults x)
+    ]
+instance FromJSON ReplayWebSearchToolCall where
+  parseJSON = withObject "ReplayWebSearchToolCall" $ \o -> do
+    literal o "type" "web_search_call"
+    ReplayWebSearchToolCall <$> o .: "id"
+      <*> o .: "status"
+      <*> field o "action"
+      <*> field o "results"
+      <*> pure (extras o ["id", "type", "status", "action", "results"])
+
+mkReplayWebSearchToolCall :: Text -> WebSearchCallStatus -> ReplayWebSearchToolCall
+mkReplayWebSearchToolCall v1 v2 = ReplayWebSearchToolCall v1 v2 Omitted Omitted mempty
+
+data ReplayFunctionToolCall = ReplayFunctionToolCall
+  { replayFunctionToolCallId :: Optional Text
+  , replayFunctionToolCallCallId :: Text
+  , replayFunctionToolCallCaller :: Optional (Maybe RequestToolCallCaller)
+  , replayFunctionToolCallNamespace :: Optional Text
+  , replayFunctionToolCallName :: Text
+  , replayFunctionToolCallArguments :: Text
+  , replayFunctionToolCallStatus :: Optional FunctionToolCallStatus
+  , replayFunctionToolCallAsync :: Optional Bool
+  , replayFunctionToolCallExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON ReplayFunctionToolCall where
+  toJSON x = build (replayFunctionToolCallExtra x)
+    [ optional "id" (replayFunctionToolCallId x)
+    , required "type" ("function_call" :: Text)
+    , required "call_id" (replayFunctionToolCallCallId x)
+    , optional "caller" (replayFunctionToolCallCaller x)
+    , optional "namespace" (replayFunctionToolCallNamespace x)
+    , required "name" (replayFunctionToolCallName x)
+    , required "arguments" (replayFunctionToolCallArguments x)
+    , optional "status" (replayFunctionToolCallStatus x)
+    , optional "async" (replayFunctionToolCallAsync x)
+    ]
+instance FromJSON ReplayFunctionToolCall where
+  parseJSON = withObject "ReplayFunctionToolCall" $ \o -> do
+    literal o "type" "function_call"
+    ReplayFunctionToolCall <$> field o "id"
+      <*> o .: "call_id"
+      <*> field o "caller"
+      <*> field o "namespace"
+      <*> o .: "name"
+      <*> o .: "arguments"
+      <*> field o "status"
+      <*> field o "async"
+      <*> pure (extras o ["id", "type", "call_id", "caller", "namespace", "name", "arguments", "status", "async"])
+
+mkReplayFunctionToolCall :: Text -> Text -> Text -> ReplayFunctionToolCall
+mkReplayFunctionToolCall v1 v2 v3 = ReplayFunctionToolCall Omitted v1 Omitted Omitted v2 v3 Omitted Omitted mempty
+
+data ReplayCodeInterpreterToolCallOutputsValueElement = ReplayCodeInterpreterToolCallOutputsValueElementLogs CodeInterpreterOutputLogs
+  | ReplayCodeInterpreterToolCallOutputsValueElementImage CodeInterpreterOutputImage deriving (Eq, Show)
+instance ToJSON ReplayCodeInterpreterToolCallOutputsValueElement where
+  toJSON x = case x of
+    ReplayCodeInterpreterToolCallOutputsValueElementLogs y -> toJSON y
+    ReplayCodeInterpreterToolCallOutputsValueElementImage y -> toJSON y
+instance FromJSON ReplayCodeInterpreterToolCallOutputsValueElement where
+  parseJSON x = withObject "ReplayCodeInterpreterToolCallOutputsValueElement" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "logs" -> ReplayCodeInterpreterToolCallOutputsValueElementLogs <$> parseJSON x
+      "image" -> ReplayCodeInterpreterToolCallOutputsValueElementImage <$> parseJSON x
+      _ -> fail "unrecognized ReplayCodeInterpreterToolCallOutputsValueElement") x
+
+data ReplayCodeInterpreterToolCall = ReplayCodeInterpreterToolCall
+  { replayCodeInterpreterToolCallId :: Text
+  , replayCodeInterpreterToolCallStatus :: CodeInterpreterToolCallStatus
+  , replayCodeInterpreterToolCallContainerId :: Text
+  , replayCodeInterpreterToolCallCode :: Maybe Text
+  , replayCodeInterpreterToolCallOutputs :: Maybe [ReplayCodeInterpreterToolCallOutputsValueElement]
+  , replayCodeInterpreterToolCallExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON ReplayCodeInterpreterToolCall where
+  toJSON x = build (replayCodeInterpreterToolCallExtra x)
+    [ required "type" ("code_interpreter_call" :: Text)
+    , required "id" (replayCodeInterpreterToolCallId x)
+    , required "status" (replayCodeInterpreterToolCallStatus x)
+    , required "container_id" (replayCodeInterpreterToolCallContainerId x)
+    , required "code" (replayCodeInterpreterToolCallCode x)
+    , required "outputs" (replayCodeInterpreterToolCallOutputs x)
+    ]
+instance FromJSON ReplayCodeInterpreterToolCall where
+  parseJSON = withObject "ReplayCodeInterpreterToolCall" $ \o -> do
+    literal o "type" "code_interpreter_call"
+    ReplayCodeInterpreterToolCall <$> o .: "id"
+      <*> o .: "status"
+      <*> o .: "container_id"
+      <*> o .: "code"
+      <*> o .: "outputs"
+      <*> pure (extras o ["type", "id", "status", "container_id", "code", "outputs"])
+
+mkReplayCodeInterpreterToolCall :: Text -> CodeInterpreterToolCallStatus -> Text -> Maybe Text -> Maybe [ReplayCodeInterpreterToolCallOutputsValueElement] -> ReplayCodeInterpreterToolCall
+mkReplayCodeInterpreterToolCall v1 v2 v3 v4 v5 = ReplayCodeInterpreterToolCall v1 v2 v3 v4 v5 mempty
+
+data ReplayMCPToolCall = ReplayMCPToolCall
+  { replayMCPToolCallId :: Text
+  , replayMCPToolCallServerLabel :: Text
+  , replayMCPToolCallName :: Text
+  , replayMCPToolCallArguments :: Text
+  , replayMCPToolCallOutput :: Optional (Maybe Text)
+  , replayMCPToolCallError :: Optional (Maybe RequestMCPToolCallError)
+  , replayMCPToolCallStatus :: Optional MCPToolCallStatus
+  , replayMCPToolCallApprovalRequestId :: Optional (Maybe Text)
+  , replayMCPToolCallExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON ReplayMCPToolCall where
+  toJSON x = build (replayMCPToolCallExtra x)
+    [ required "type" ("mcp_call" :: Text)
+    , required "id" (replayMCPToolCallId x)
+    , required "server_label" (replayMCPToolCallServerLabel x)
+    , required "name" (replayMCPToolCallName x)
+    , required "arguments" (replayMCPToolCallArguments x)
+    , optional "output" (replayMCPToolCallOutput x)
+    , optional "error" (replayMCPToolCallError x)
+    , optional "status" (replayMCPToolCallStatus x)
+    , optional "approval_request_id" (replayMCPToolCallApprovalRequestId x)
+    ]
+instance FromJSON ReplayMCPToolCall where
+  parseJSON = withObject "ReplayMCPToolCall" $ \o -> do
+    literal o "type" "mcp_call"
+    ReplayMCPToolCall <$> o .: "id"
+      <*> o .: "server_label"
+      <*> o .: "name"
+      <*> o .: "arguments"
+      <*> field o "output"
+      <*> field o "error"
+      <*> field o "status"
+      <*> field o "approval_request_id"
+      <*> pure (extras o ["type", "id", "server_label", "name", "arguments", "output", "error", "status", "approval_request_id"])
+
+mkReplayMCPToolCall :: Text -> Text -> Text -> Text -> ReplayMCPToolCall
+mkReplayMCPToolCall v1 v2 v3 v4 = ReplayMCPToolCall v1 v2 v3 v4 Omitted Omitted Omitted Omitted mempty
+
 data CustomToolCallOutputItemParamOutput = CustomToolCallOutputItemParamOutputText Text
   | CustomToolCallOutputItemParamOutputItems [InputContent] deriving (Eq, Show)
 instance ToJSON CustomToolCallOutputItemParamOutput where
@@ -1315,13 +1542,49 @@ instance FromJSON CustomToolCallOutputItemParam where
 mkCustomToolCallOutputItemParam :: Text -> CustomToolCallOutputItemParamOutput -> CustomToolCallOutputItemParam
 mkCustomToolCallOutputItemParam v1 v2 = CustomToolCallOutputItemParam Omitted v1 Omitted v2 mempty
 
+data ReplayCustomToolCall = ReplayCustomToolCall
+  { replayCustomToolCallId :: Optional Text
+  , replayCustomToolCallCallId :: Text
+  , replayCustomToolCallCaller :: Optional (Maybe RequestToolCallCaller)
+  , replayCustomToolCallNamespace :: Optional Text
+  , replayCustomToolCallName :: Text
+  , replayCustomToolCallInput :: Text
+  , replayCustomToolCallAsync :: Optional Bool
+  , replayCustomToolCallExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON ReplayCustomToolCall where
+  toJSON x = build (replayCustomToolCallExtra x)
+    [ required "type" ("custom_tool_call" :: Text)
+    , optional "id" (replayCustomToolCallId x)
+    , required "call_id" (replayCustomToolCallCallId x)
+    , optional "caller" (replayCustomToolCallCaller x)
+    , optional "namespace" (replayCustomToolCallNamespace x)
+    , required "name" (replayCustomToolCallName x)
+    , required "input" (replayCustomToolCallInput x)
+    , optional "async" (replayCustomToolCallAsync x)
+    ]
+instance FromJSON ReplayCustomToolCall where
+  parseJSON = withObject "ReplayCustomToolCall" $ \o -> do
+    literal o "type" "custom_tool_call"
+    ReplayCustomToolCall <$> field o "id"
+      <*> o .: "call_id"
+      <*> field o "caller"
+      <*> field o "namespace"
+      <*> o .: "name"
+      <*> o .: "input"
+      <*> field o "async"
+      <*> pure (extras o ["type", "id", "call_id", "caller", "namespace", "name", "input", "async"])
+
+mkReplayCustomToolCall :: Text -> Text -> Text -> ReplayCustomToolCall
+mkReplayCustomToolCall v1 v2 v3 = ReplayCustomToolCall Omitted v1 Omitted Omitted v2 v3 Omitted mempty
+
 data Item = ItemInputMessage InputMessage
   | ItemMessage ReplayMessage
   | ItemFileSearchCall FileSearchToolCall
-  | ItemComputerCall ComputerToolCall
+  | ItemComputerCall ReplayComputerToolCall
   | ItemComputerCallOutput ComputerCallOutputItemParam
-  | ItemWebSearchCall WebSearchToolCall
-  | ItemFunctionCall FunctionToolCall
+  | ItemWebSearchCall ReplayWebSearchToolCall
+  | ItemFunctionCall ReplayFunctionToolCall
   | ItemFunctionCallOutput FunctionCallOutputItemParam
   | ItemToolSearchCall ToolSearchCallItemParam
   | ItemToolSearchOutput ToolSearchOutputItemParam
@@ -1334,7 +1597,7 @@ data Item = ItemInputMessage InputMessage
   | ItemClockCallOutput ClockCallOutputItemParam
   | ItemCompaction CompactionSummaryItemParam
   | ItemImageGenerationCall ImageGenToolCall
-  | ItemCodeInterpreterCall CodeInterpreterToolCall
+  | ItemCodeInterpreterCall ReplayCodeInterpreterToolCall
   | ItemShellCall FunctionShellCallItemParam
   | ItemShellCallOutput FunctionShellCallOutputItemParam
   | ItemApplyPatchCall ApplyPatchToolCallItemParam
@@ -1342,9 +1605,9 @@ data Item = ItemInputMessage InputMessage
   | ItemMcpListTools MCPListTools
   | ItemMcpApprovalRequest MCPApprovalRequest
   | ItemMcpApprovalResponse MCPApprovalResponse
-  | ItemMcpCall MCPToolCall
+  | ItemMcpCall ReplayMCPToolCall
   | ItemCustomToolCallOutput CustomToolCallOutputItemParam
-  | ItemCustomToolCall CustomToolCall deriving (Eq, Show)
+  | ItemCustomToolCall ReplayCustomToolCall deriving (Eq, Show)
 instance ToJSON Item where
   toJSON x = case x of
     ItemInputMessage y -> toJSON y
@@ -1580,6 +1843,7 @@ instance ToJSON ReasoningDeadlineItemParam where
 instance FromJSON ReasoningDeadlineItemParam where
   parseJSON = withObject "ReasoningDeadlineItemParam" $ \o -> do
     literal o "type" "reasoning_deadline"
+    Constraints.utcField True o "deadline"
     ReasoningDeadlineItemParam <$> o .: "id"
       <*> o .: "deadline"
       <*> o .: "reason"
@@ -1818,6 +2082,7 @@ instance FromJSON ResponsesFunctionCallOutputItemParam where
     check (hasTag o "output" ["input_audio"]) "expected input_audio in output"
     limits o "name" (Just (1)) (Just (128)) False
     limits o "namespace" (Just (1)) (Just (128)) False
+    Constraints.identifierField "_-" o "namespace"
     ResponsesFunctionCallOutputItemParam <$> field o "id"
       <*> field o "call_id"
       <*> o .: "output"
@@ -2036,6 +2301,7 @@ instance ToJSON ToolSearchOutputFunctionToolParam where
 instance FromJSON ToolSearchOutputFunctionToolParam where
   parseJSON = withObject "ToolSearchOutputFunctionToolParam" $ \o -> do
     limits o "name" (Just (1)) (Just (128)) False
+    Constraints.identifierField "_.-" o "name"
     literal o "type" "function"
     limits o "allowed_callers" (Just (1)) Nothing False
     ToolSearchOutputFunctionToolParam <$> o .: "name"
@@ -2122,8 +2388,50 @@ instance FromJSON ToolSearchOutputNamespaceToolParam where
 mkToolSearchOutputNamespaceToolParam :: Text -> Text -> NonEmpty ToolSearchOutputNamespaceToolParamToolsElement -> ToolSearchOutputNamespaceToolParam
 mkToolSearchOutputNamespaceToolParam v1 v2 v3 = ToolSearchOutputNamespaceToolParam v1 v2 v3 mempty
 
+data ReturnedSearchNamespaceMember = ReturnedSearchNamespaceMemberFunction ToolSearchOutputFunctionToolParam
+  | ReturnedSearchNamespaceMemberCustom CustomToolParam
+  | UnknownReturnedSearchNamespaceMember Object deriving (Eq, Show)
+instance ToJSON ReturnedSearchNamespaceMember where
+  toJSON x = case x of
+    ReturnedSearchNamespaceMemberFunction y -> toJSON y
+    ReturnedSearchNamespaceMemberCustom y -> toJSON y
+    UnknownReturnedSearchNamespaceMember o -> Object o
+instance FromJSON ReturnedSearchNamespaceMember where
+  parseJSON x = withObject "ReturnedSearchNamespaceMember" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "function" -> ReturnedSearchNamespaceMemberFunction <$> parseJSON x
+      "custom" -> ReturnedSearchNamespaceMemberCustom <$> parseJSON x
+      _ -> pure (UnknownReturnedSearchNamespaceMember o)) x
+
+data ReturnedSearchNamespace = ReturnedSearchNamespace
+  { returnedSearchNamespaceName :: Text
+  , returnedSearchNamespaceDescription :: Text
+  , returnedSearchNamespaceTools :: NonEmpty ReturnedSearchNamespaceMember
+  , returnedSearchNamespaceExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON ReturnedSearchNamespace where
+  toJSON x = build (returnedSearchNamespaceExtra x)
+    [ required "type" ("namespace" :: Text)
+    , required "name" (returnedSearchNamespaceName x)
+    , required "description" (returnedSearchNamespaceDescription x)
+    , required "tools" (returnedSearchNamespaceTools x)
+    ]
+instance FromJSON ReturnedSearchNamespace where
+  parseJSON = withObject "ReturnedSearchNamespace" $ \o -> do
+    literal o "type" "namespace"
+    limits o "name" (Just (1)) Nothing False
+    limits o "tools" (Just (1)) Nothing False
+    ReturnedSearchNamespace <$> o .: "name"
+      <*> o .: "description"
+      <*> o .: "tools"
+      <*> pure (extras o ["type", "name", "description", "tools"])
+
+mkReturnedSearchNamespace :: Text -> Text -> NonEmpty ReturnedSearchNamespaceMember -> ReturnedSearchNamespace
+mkReturnedSearchNamespace v1 v2 v3 = ReturnedSearchNamespace v1 v2 v3 mempty
+
 data ToolSearchOutputTool = ToolSearchOutputToolFunction FunctionTool
-  | ToolSearchOutputToolFileSearch FileSearchTool
+  | ToolSearchOutputToolFileSearch RequestFileSearchTool
   | ToolSearchOutputToolComputer ComputerTool
   | ToolSearchOutputToolComputerUsePreview ComputerUsePreviewTool
   | ToolSearchOutputToolWebSearchTool WebSearchTool
@@ -2176,6 +2484,63 @@ instance FromJSON ToolSearchOutputTool where
       "web_search_preview_2025_03_11" -> ToolSearchOutputToolWebSearchPreviewTool <$> parseJSON x
       "apply_patch" -> ToolSearchOutputToolApplyPatch <$> parseJSON x
       _ -> fail "unrecognized ToolSearchOutputTool") x
+
+data ReturnedSearchTool = ReturnedSearchToolFunction FunctionTool
+  | ReturnedSearchToolFileSearch FileSearchTool
+  | ReturnedSearchToolComputer ComputerTool
+  | ReturnedSearchToolComputerUsePreview ComputerUsePreviewTool
+  | ReturnedSearchToolWebSearchTool WebSearchTool
+  | ReturnedSearchToolMcp MCPTool
+  | ReturnedSearchToolCodeInterpreter CodeInterpreterTool
+  | ReturnedSearchToolProgrammaticToolCalling ProgrammaticToolCallingParam
+  | ReturnedSearchToolImageGeneration ImageGenTool
+  | ReturnedSearchToolShell FunctionShellToolParam
+  | ReturnedSearchToolCustom CustomToolParam
+  | ReturnedSearchToolNamespace ReturnedSearchNamespace
+  | ReturnedSearchToolToolSearch ToolSearchToolParam
+  | ReturnedSearchToolWebSearchPreviewTool WebSearchPreviewTool
+  | ReturnedSearchToolApplyPatch ApplyPatchToolParam
+  | UnknownReturnedSearchTool Object deriving (Eq, Show)
+instance ToJSON ReturnedSearchTool where
+  toJSON x = case x of
+    ReturnedSearchToolFunction y -> toJSON y
+    ReturnedSearchToolFileSearch y -> toJSON y
+    ReturnedSearchToolComputer y -> toJSON y
+    ReturnedSearchToolComputerUsePreview y -> toJSON y
+    ReturnedSearchToolWebSearchTool y -> toJSON y
+    ReturnedSearchToolMcp y -> toJSON y
+    ReturnedSearchToolCodeInterpreter y -> toJSON y
+    ReturnedSearchToolProgrammaticToolCalling y -> toJSON y
+    ReturnedSearchToolImageGeneration y -> toJSON y
+    ReturnedSearchToolShell y -> toJSON y
+    ReturnedSearchToolCustom y -> toJSON y
+    ReturnedSearchToolNamespace y -> toJSON y
+    ReturnedSearchToolToolSearch y -> toJSON y
+    ReturnedSearchToolWebSearchPreviewTool y -> toJSON y
+    ReturnedSearchToolApplyPatch y -> toJSON y
+    UnknownReturnedSearchTool o -> Object o
+instance FromJSON ReturnedSearchTool where
+  parseJSON x = withObject "ReturnedSearchTool" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "function" -> ReturnedSearchToolFunction <$> parseJSON x
+      "file_search" -> ReturnedSearchToolFileSearch <$> parseJSON x
+      "computer" -> ReturnedSearchToolComputer <$> parseJSON x
+      "computer_use_preview" -> ReturnedSearchToolComputerUsePreview <$> parseJSON x
+      "web_search" -> ReturnedSearchToolWebSearchTool <$> parseJSON x
+      "web_search_2025_08_26" -> ReturnedSearchToolWebSearchTool <$> parseJSON x
+      "mcp" -> ReturnedSearchToolMcp <$> parseJSON x
+      "code_interpreter" -> ReturnedSearchToolCodeInterpreter <$> parseJSON x
+      "programmatic_tool_calling" -> ReturnedSearchToolProgrammaticToolCalling <$> parseJSON x
+      "image_generation" -> ReturnedSearchToolImageGeneration <$> parseJSON x
+      "shell" -> ReturnedSearchToolShell <$> parseJSON x
+      "custom" -> ReturnedSearchToolCustom <$> parseJSON x
+      "namespace" -> ReturnedSearchToolNamespace <$> parseJSON x
+      "tool_search" -> ReturnedSearchToolToolSearch <$> parseJSON x
+      "web_search_preview" -> ReturnedSearchToolWebSearchPreviewTool <$> parseJSON x
+      "web_search_preview_2025_03_11" -> ReturnedSearchToolWebSearchPreviewTool <$> parseJSON x
+      "apply_patch" -> ReturnedSearchToolApplyPatch <$> parseJSON x
+      _ -> pure (UnknownReturnedSearchTool o)) x
 
 data VideoDimensionsParam = VideoDimensionsParam
   { videoDimensionsParamWidth :: Integer
@@ -2283,11 +2648,13 @@ instance ToJSON VideoMetadataCallItemParam where
     ]
 instance FromJSON VideoMetadataCallItemParam where
   parseJSON = withObject "VideoMetadataCallItemParam" $ \o -> do
-    Constraints.videoSource o
     limits o "call_id" (Just (1)) (Just (64)) False
     literal o "type" "video_metadata_call"
     limits o "video_id" (Just (1)) (Just (64)) False
+    Constraints.utf8Limit 64 o "video_id"
     limits o "file_id" (Just (1)) (Just (64)) False
+    Constraints.utf8Limit 64 o "file_id"
+    Constraints.videoSource o
     VideoMetadataCallItemParam <$> o .: "call_id"
       <*> o .: "id"
       <*> o .: "execution"
@@ -2325,9 +2692,9 @@ instance ToJSON VideoMetadataCallOutputItemParam where
     ]
 instance FromJSON VideoMetadataCallOutputItemParam where
   parseJSON = withObject "VideoMetadataCallOutputItemParam" $ \o -> do
-    Constraints.videoMetadata o
     limits o "call_id" (Just (1)) (Just (64)) False
     literal o "type" "video_metadata_call_output"
+    Constraints.videoMetadata o
     VideoMetadataCallOutputItemParam <$> o .: "call_id"
       <*> field o "id"
       <*> field o "execution"
@@ -2399,16 +2766,18 @@ instance ToJSON VideoReadCallItemParam where
     ]
 instance FromJSON VideoReadCallItemParam where
   parseJSON = withObject "VideoReadCallItemParam" $ \o -> do
-    Constraints.videoSource o
     limits o "call_id" (Just (1)) (Just (64)) False
     literal o "type" "video_read_call"
     limits o "video_id" (Just (1)) (Just (64)) False
+    Constraints.utf8Limit 64 o "video_id"
     limits o "file_id" (Just (1)) (Just (64)) False
+    Constraints.utf8Limit 64 o "file_id"
     limits o "compression" (Just (0)) (Just (1)) False
     literal o "status" "completed"
     limits o "start_seconds" (Just (0)) Nothing False
     limits o "end_seconds" (Just (0)) Nothing True
     limits o "modalities" (Just (1)) (Just (2)) False
+    Constraints.videoSource o
     VideoReadCallItemParam <$> o .: "call_id"
       <*> o .: "id"
       <*> field o "video_id"
@@ -2452,10 +2821,10 @@ instance ToJSON VideoReadCallOutputItemParam where
     ]
 instance FromJSON VideoReadCallOutputItemParam where
   parseJSON = withObject "VideoReadCallOutputItemParam" $ \o -> do
-    Constraints.videoOutput o
     limits o "call_id" (Just (1)) (Just (64)) False
     literal o "type" "video_read_call_output"
     literal o "status" "completed"
+    Constraints.videoOutput o
     VideoReadCallOutputItemParam <$> o .: "call_id"
       <*> field o "id"
       <*> o .: "execution"
@@ -2549,9 +2918,9 @@ instance ToJSON VideoAudioParam where
     ]
 instance FromJSON VideoAudioParam where
   parseJSON = withObject "VideoAudioParam" $ \o -> do
-    Constraints.inlineMedia o "audio_url"
     limits o "start_seconds" (Just (0)) Nothing False
     limits o "audio_url" Nothing (Just (52428800)) False
+    Constraints.inlineMedia o "audio_url"
     VideoAudioParam <$> o .: "start_seconds"
       <*> o .: "audio_url"
       <*> pure (extras o ["start_seconds", "audio_url"])
@@ -2600,9 +2969,9 @@ instance ToJSON VideoFrameParam where
     ]
 instance FromJSON VideoFrameParam where
   parseJSON = withObject "VideoFrameParam" $ \o -> do
-    Constraints.inlineMedia o "image_url"
     limits o "timestamp_seconds" (Just (0)) Nothing False
     limits o "image_url" Nothing (Just (1073741824)) False
+    Constraints.inlineMedia o "image_url"
     VideoFrameParam <$> o .: "timestamp_seconds"
       <*> o .: "image_url"
       <*> pure (extras o ["timestamp_seconds", "image_url"])

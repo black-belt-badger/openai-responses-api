@@ -109,9 +109,23 @@ module OpenAI.Responses.Internal.BetaItems
   , BetaInputParam(..)
   , BetaReplayMessage(..)
   , mkBetaReplayMessage
+  , BetaReplayComputerToolCall(..)
+  , mkBetaReplayComputerToolCall
+  , BetaReplayWebSearchToolCallAction(..)
+  , BetaReplayWebSearchToolCall(..)
+  , mkBetaReplayWebSearchToolCall
+  , BetaReplayFunctionToolCall(..)
+  , mkBetaReplayFunctionToolCall
+  , BetaReplayCodeInterpreterToolCallOutputsValueElement(..)
+  , BetaReplayCodeInterpreterToolCall(..)
+  , mkBetaReplayCodeInterpreterToolCall
+  , BetaReplayMCPToolCall(..)
+  , mkBetaReplayMCPToolCall
   , BetaCustomToolCallOutputItemParamOutput(..)
   , BetaCustomToolCallOutputItemParam(..)
   , mkBetaCustomToolCallOutputItemParam
+  , BetaReplayCustomToolCall(..)
+  , mkBetaReplayCustomToolCall
   , BetaItem(..)
   , BetaItemReferenceParamTypeValue(..)
   , BetaItemReferenceParam(..)
@@ -621,6 +635,7 @@ instance ToJSON BetaClockCallOutput where
 instance FromJSON BetaClockCallOutput where
   parseJSON = withObject "BetaClockCallOutput" $ \o -> do
     literal o "type" "clock_call_output"
+    Constraints.utcField False o "output"
     BetaClockCallOutput <$> field o "agent"
       <*> o .: "id"
       <*> o .: "call_id"
@@ -1000,6 +1015,7 @@ instance ToJSON BetaCurrentTimeReminder where
 instance FromJSON BetaCurrentTimeReminder where
   parseJSON = withObject "BetaCurrentTimeReminder" $ \o -> do
     literal o "type" "current_time_reminder"
+    Constraints.utcField False o "current_time"
     BetaCurrentTimeReminder <$> field o "agent"
       <*> o .: "id"
       <*> o .: "current_time"
@@ -1234,6 +1250,7 @@ instance ToJSON BetaFileSearchToolCallResultsValueElement where
     ]
 instance FromJSON BetaFileSearchToolCallResultsValueElement where
   parseJSON = withObject "BetaFileSearchToolCallResultsValueElement" $ \o -> do
+    limits o "score" (Just (0)) (Just (1)) False
     BetaFileSearchToolCallResultsValueElement <$> field o "file_id"
       <*> field o "text"
       <*> field o "filename"
@@ -1330,6 +1347,7 @@ instance FromJSON BetaFunctionCallOutputItemParam where
     literal o "type" "function_call_output"
     limits o "name" (Just (1)) (Just (128)) False
     limits o "namespace" (Just (1)) (Just (128)) False
+    Constraints.identifierField "_-" o "namespace"
     BetaFunctionCallOutputItemParam <$> field o "agent"
       <*> field o "id"
       <*> field o "call_id"
@@ -1926,6 +1944,221 @@ instance FromJSON BetaReplayMessage where
 mkBetaReplayMessage :: Text -> [RequestOutputMessageContent] -> BetaOutputMessageStatus -> BetaReplayMessage
 mkBetaReplayMessage v1 v2 v3 = BetaReplayMessage Omitted v1 v2 Omitted v3 mempty
 
+data BetaReplayComputerToolCall = BetaReplayComputerToolCall
+  { betaReplayComputerToolCallAgent :: Optional (Maybe BetaAgentTag)
+  , betaReplayComputerToolCallType :: BetaComputerToolCallType
+  , betaReplayComputerToolCallId :: Text
+  , betaReplayComputerToolCallCallId :: Text
+  , betaReplayComputerToolCallAction :: Optional RequestComputerAction
+  , betaReplayComputerToolCallActions :: Optional RequestComputerActionList
+  , betaReplayComputerToolCallPendingSafetyChecks :: [ComputerCallSafetyCheckParam]
+  , betaReplayComputerToolCallStatus :: BetaComputerToolCallStatus
+  , betaReplayComputerToolCallExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON BetaReplayComputerToolCall where
+  toJSON x = build (betaReplayComputerToolCallExtra x)
+    [ optional "agent" (betaReplayComputerToolCallAgent x)
+    , required "type" (betaReplayComputerToolCallType x)
+    , required "id" (betaReplayComputerToolCallId x)
+    , required "call_id" (betaReplayComputerToolCallCallId x)
+    , optional "action" (betaReplayComputerToolCallAction x)
+    , optional "actions" (betaReplayComputerToolCallActions x)
+    , required "pending_safety_checks" (betaReplayComputerToolCallPendingSafetyChecks x)
+    , required "status" (betaReplayComputerToolCallStatus x)
+    ]
+instance FromJSON BetaReplayComputerToolCall where
+  parseJSON = withObject "BetaReplayComputerToolCall" $ \o -> do
+    BetaReplayComputerToolCall <$> field o "agent"
+      <*> o .: "type"
+      <*> o .: "id"
+      <*> o .: "call_id"
+      <*> field o "action"
+      <*> field o "actions"
+      <*> o .: "pending_safety_checks"
+      <*> o .: "status"
+      <*> pure (extras o ["agent", "type", "id", "call_id", "action", "actions", "pending_safety_checks", "status"])
+
+mkBetaReplayComputerToolCall :: BetaComputerToolCallType -> Text -> Text -> [ComputerCallSafetyCheckParam] -> BetaComputerToolCallStatus -> BetaReplayComputerToolCall
+mkBetaReplayComputerToolCall v1 v2 v3 v4 v5 = BetaReplayComputerToolCall Omitted v1 v2 v3 Omitted Omitted v4 v5 mempty
+
+data BetaReplayWebSearchToolCallAction = BetaReplayWebSearchToolCallActionSearch WebSearchActionSearch
+  | BetaReplayWebSearchToolCallActionOpenPage WebSearchActionOpenPage
+  | BetaReplayWebSearchToolCallActionFindInPage WebSearchActionFind deriving (Eq, Show)
+instance ToJSON BetaReplayWebSearchToolCallAction where
+  toJSON x = case x of
+    BetaReplayWebSearchToolCallActionSearch y -> toJSON y
+    BetaReplayWebSearchToolCallActionOpenPage y -> toJSON y
+    BetaReplayWebSearchToolCallActionFindInPage y -> toJSON y
+instance FromJSON BetaReplayWebSearchToolCallAction where
+  parseJSON x = withObject "BetaReplayWebSearchToolCallAction" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "search" -> BetaReplayWebSearchToolCallActionSearch <$> parseJSON x
+      "open_page" -> BetaReplayWebSearchToolCallActionOpenPage <$> parseJSON x
+      "find_in_page" -> BetaReplayWebSearchToolCallActionFindInPage <$> parseJSON x
+      _ -> fail "unrecognized BetaReplayWebSearchToolCallAction") x
+
+data BetaReplayWebSearchToolCall = BetaReplayWebSearchToolCall
+  { betaReplayWebSearchToolCallAgent :: Optional (Maybe BetaAgentTag)
+  , betaReplayWebSearchToolCallId :: Text
+  , betaReplayWebSearchToolCallStatus :: WebSearchCallStatus
+  , betaReplayWebSearchToolCallAction :: Optional BetaReplayWebSearchToolCallAction
+  , betaReplayWebSearchToolCallResults :: Optional RequestResults
+  , betaReplayWebSearchToolCallExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON BetaReplayWebSearchToolCall where
+  toJSON x = build (betaReplayWebSearchToolCallExtra x)
+    [ optional "agent" (betaReplayWebSearchToolCallAgent x)
+    , required "id" (betaReplayWebSearchToolCallId x)
+    , required "type" ("web_search_call" :: Text)
+    , required "status" (betaReplayWebSearchToolCallStatus x)
+    , optional "action" (betaReplayWebSearchToolCallAction x)
+    , optional "results" (betaReplayWebSearchToolCallResults x)
+    ]
+instance FromJSON BetaReplayWebSearchToolCall where
+  parseJSON = withObject "BetaReplayWebSearchToolCall" $ \o -> do
+    literal o "type" "web_search_call"
+    BetaReplayWebSearchToolCall <$> field o "agent"
+      <*> o .: "id"
+      <*> o .: "status"
+      <*> field o "action"
+      <*> field o "results"
+      <*> pure (extras o ["agent", "id", "type", "status", "action", "results"])
+
+mkBetaReplayWebSearchToolCall :: Text -> WebSearchCallStatus -> BetaReplayWebSearchToolCall
+mkBetaReplayWebSearchToolCall v1 v2 = BetaReplayWebSearchToolCall Omitted v1 v2 Omitted Omitted mempty
+
+data BetaReplayFunctionToolCall = BetaReplayFunctionToolCall
+  { betaReplayFunctionToolCallAgent :: Optional (Maybe BetaAgentTag)
+  , betaReplayFunctionToolCallId :: Optional Text
+  , betaReplayFunctionToolCallCallId :: Text
+  , betaReplayFunctionToolCallCaller :: Optional (Maybe RequestToolCallCaller)
+  , betaReplayFunctionToolCallNamespace :: Optional Text
+  , betaReplayFunctionToolCallName :: Text
+  , betaReplayFunctionToolCallArguments :: Text
+  , betaReplayFunctionToolCallStatus :: Optional BetaFunctionToolCallStatus
+  , betaReplayFunctionToolCallAsync :: Optional Bool
+  , betaReplayFunctionToolCallExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON BetaReplayFunctionToolCall where
+  toJSON x = build (betaReplayFunctionToolCallExtra x)
+    [ optional "agent" (betaReplayFunctionToolCallAgent x)
+    , optional "id" (betaReplayFunctionToolCallId x)
+    , required "type" ("function_call" :: Text)
+    , required "call_id" (betaReplayFunctionToolCallCallId x)
+    , optional "caller" (betaReplayFunctionToolCallCaller x)
+    , optional "namespace" (betaReplayFunctionToolCallNamespace x)
+    , required "name" (betaReplayFunctionToolCallName x)
+    , required "arguments" (betaReplayFunctionToolCallArguments x)
+    , optional "status" (betaReplayFunctionToolCallStatus x)
+    , optional "async" (betaReplayFunctionToolCallAsync x)
+    ]
+instance FromJSON BetaReplayFunctionToolCall where
+  parseJSON = withObject "BetaReplayFunctionToolCall" $ \o -> do
+    literal o "type" "function_call"
+    BetaReplayFunctionToolCall <$> field o "agent"
+      <*> field o "id"
+      <*> o .: "call_id"
+      <*> field o "caller"
+      <*> field o "namespace"
+      <*> o .: "name"
+      <*> o .: "arguments"
+      <*> field o "status"
+      <*> field o "async"
+      <*> pure (extras o ["agent", "id", "type", "call_id", "caller", "namespace", "name", "arguments", "status", "async"])
+
+mkBetaReplayFunctionToolCall :: Text -> Text -> Text -> BetaReplayFunctionToolCall
+mkBetaReplayFunctionToolCall v1 v2 v3 = BetaReplayFunctionToolCall Omitted Omitted v1 Omitted Omitted v2 v3 Omitted Omitted mempty
+
+data BetaReplayCodeInterpreterToolCallOutputsValueElement = BetaReplayCodeInterpreterToolCallOutputsValueElementLogs CodeInterpreterOutputLogs
+  | BetaReplayCodeInterpreterToolCallOutputsValueElementImage CodeInterpreterOutputImage deriving (Eq, Show)
+instance ToJSON BetaReplayCodeInterpreterToolCallOutputsValueElement where
+  toJSON x = case x of
+    BetaReplayCodeInterpreterToolCallOutputsValueElementLogs y -> toJSON y
+    BetaReplayCodeInterpreterToolCallOutputsValueElementImage y -> toJSON y
+instance FromJSON BetaReplayCodeInterpreterToolCallOutputsValueElement where
+  parseJSON x = withObject "BetaReplayCodeInterpreterToolCallOutputsValueElement" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "logs" -> BetaReplayCodeInterpreterToolCallOutputsValueElementLogs <$> parseJSON x
+      "image" -> BetaReplayCodeInterpreterToolCallOutputsValueElementImage <$> parseJSON x
+      _ -> fail "unrecognized BetaReplayCodeInterpreterToolCallOutputsValueElement") x
+
+data BetaReplayCodeInterpreterToolCall = BetaReplayCodeInterpreterToolCall
+  { betaReplayCodeInterpreterToolCallAgent :: Optional (Maybe BetaAgentTag)
+  , betaReplayCodeInterpreterToolCallId :: Text
+  , betaReplayCodeInterpreterToolCallStatus :: BetaCodeInterpreterToolCallStatus
+  , betaReplayCodeInterpreterToolCallContainerId :: Text
+  , betaReplayCodeInterpreterToolCallCode :: Maybe Text
+  , betaReplayCodeInterpreterToolCallOutputs :: Maybe [BetaReplayCodeInterpreterToolCallOutputsValueElement]
+  , betaReplayCodeInterpreterToolCallExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON BetaReplayCodeInterpreterToolCall where
+  toJSON x = build (betaReplayCodeInterpreterToolCallExtra x)
+    [ optional "agent" (betaReplayCodeInterpreterToolCallAgent x)
+    , required "type" ("code_interpreter_call" :: Text)
+    , required "id" (betaReplayCodeInterpreterToolCallId x)
+    , required "status" (betaReplayCodeInterpreterToolCallStatus x)
+    , required "container_id" (betaReplayCodeInterpreterToolCallContainerId x)
+    , required "code" (betaReplayCodeInterpreterToolCallCode x)
+    , required "outputs" (betaReplayCodeInterpreterToolCallOutputs x)
+    ]
+instance FromJSON BetaReplayCodeInterpreterToolCall where
+  parseJSON = withObject "BetaReplayCodeInterpreterToolCall" $ \o -> do
+    literal o "type" "code_interpreter_call"
+    BetaReplayCodeInterpreterToolCall <$> field o "agent"
+      <*> o .: "id"
+      <*> o .: "status"
+      <*> o .: "container_id"
+      <*> o .: "code"
+      <*> o .: "outputs"
+      <*> pure (extras o ["agent", "type", "id", "status", "container_id", "code", "outputs"])
+
+mkBetaReplayCodeInterpreterToolCall :: Text -> BetaCodeInterpreterToolCallStatus -> Text -> Maybe Text -> Maybe [BetaReplayCodeInterpreterToolCallOutputsValueElement] -> BetaReplayCodeInterpreterToolCall
+mkBetaReplayCodeInterpreterToolCall v1 v2 v3 v4 v5 = BetaReplayCodeInterpreterToolCall Omitted v1 v2 v3 v4 v5 mempty
+
+data BetaReplayMCPToolCall = BetaReplayMCPToolCall
+  { betaReplayMCPToolCallAgent :: Optional (Maybe BetaAgentTag)
+  , betaReplayMCPToolCallId :: Text
+  , betaReplayMCPToolCallServerLabel :: Text
+  , betaReplayMCPToolCallName :: Text
+  , betaReplayMCPToolCallArguments :: Text
+  , betaReplayMCPToolCallOutput :: Optional (Maybe Text)
+  , betaReplayMCPToolCallError :: Optional (Maybe RequestMCPToolCallError)
+  , betaReplayMCPToolCallStatus :: Optional MCPToolCallStatus
+  , betaReplayMCPToolCallApprovalRequestId :: Optional (Maybe Text)
+  , betaReplayMCPToolCallExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON BetaReplayMCPToolCall where
+  toJSON x = build (betaReplayMCPToolCallExtra x)
+    [ optional "agent" (betaReplayMCPToolCallAgent x)
+    , required "type" ("mcp_call" :: Text)
+    , required "id" (betaReplayMCPToolCallId x)
+    , required "server_label" (betaReplayMCPToolCallServerLabel x)
+    , required "name" (betaReplayMCPToolCallName x)
+    , required "arguments" (betaReplayMCPToolCallArguments x)
+    , optional "output" (betaReplayMCPToolCallOutput x)
+    , optional "error" (betaReplayMCPToolCallError x)
+    , optional "status" (betaReplayMCPToolCallStatus x)
+    , optional "approval_request_id" (betaReplayMCPToolCallApprovalRequestId x)
+    ]
+instance FromJSON BetaReplayMCPToolCall where
+  parseJSON = withObject "BetaReplayMCPToolCall" $ \o -> do
+    literal o "type" "mcp_call"
+    BetaReplayMCPToolCall <$> field o "agent"
+      <*> o .: "id"
+      <*> o .: "server_label"
+      <*> o .: "name"
+      <*> o .: "arguments"
+      <*> field o "output"
+      <*> field o "error"
+      <*> field o "status"
+      <*> field o "approval_request_id"
+      <*> pure (extras o ["agent", "type", "id", "server_label", "name", "arguments", "output", "error", "status", "approval_request_id"])
+
+mkBetaReplayMCPToolCall :: Text -> Text -> Text -> Text -> BetaReplayMCPToolCall
+mkBetaReplayMCPToolCall v1 v2 v3 v4 = BetaReplayMCPToolCall Omitted v1 v2 v3 v4 Omitted Omitted Omitted Omitted mempty
+
 data BetaCustomToolCallOutputItemParamOutput = BetaCustomToolCallOutputItemParamOutputText Text
   | BetaCustomToolCallOutputItemParamOutputItems [InputContent] deriving (Eq, Show)
 instance ToJSON BetaCustomToolCallOutputItemParamOutput where
@@ -1966,13 +2199,52 @@ instance FromJSON BetaCustomToolCallOutputItemParam where
 mkBetaCustomToolCallOutputItemParam :: Text -> BetaCustomToolCallOutputItemParamOutput -> BetaCustomToolCallOutputItemParam
 mkBetaCustomToolCallOutputItemParam v1 v2 = BetaCustomToolCallOutputItemParam Omitted Omitted v1 Omitted v2 mempty
 
+data BetaReplayCustomToolCall = BetaReplayCustomToolCall
+  { betaReplayCustomToolCallAgent :: Optional (Maybe BetaAgentTag)
+  , betaReplayCustomToolCallId :: Optional Text
+  , betaReplayCustomToolCallCallId :: Text
+  , betaReplayCustomToolCallCaller :: Optional (Maybe RequestToolCallCaller)
+  , betaReplayCustomToolCallNamespace :: Optional Text
+  , betaReplayCustomToolCallName :: Text
+  , betaReplayCustomToolCallInput :: Text
+  , betaReplayCustomToolCallAsync :: Optional Bool
+  , betaReplayCustomToolCallExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON BetaReplayCustomToolCall where
+  toJSON x = build (betaReplayCustomToolCallExtra x)
+    [ optional "agent" (betaReplayCustomToolCallAgent x)
+    , required "type" ("custom_tool_call" :: Text)
+    , optional "id" (betaReplayCustomToolCallId x)
+    , required "call_id" (betaReplayCustomToolCallCallId x)
+    , optional "caller" (betaReplayCustomToolCallCaller x)
+    , optional "namespace" (betaReplayCustomToolCallNamespace x)
+    , required "name" (betaReplayCustomToolCallName x)
+    , required "input" (betaReplayCustomToolCallInput x)
+    , optional "async" (betaReplayCustomToolCallAsync x)
+    ]
+instance FromJSON BetaReplayCustomToolCall where
+  parseJSON = withObject "BetaReplayCustomToolCall" $ \o -> do
+    literal o "type" "custom_tool_call"
+    BetaReplayCustomToolCall <$> field o "agent"
+      <*> field o "id"
+      <*> o .: "call_id"
+      <*> field o "caller"
+      <*> field o "namespace"
+      <*> o .: "name"
+      <*> o .: "input"
+      <*> field o "async"
+      <*> pure (extras o ["agent", "type", "id", "call_id", "caller", "namespace", "name", "input", "async"])
+
+mkBetaReplayCustomToolCall :: Text -> Text -> Text -> BetaReplayCustomToolCall
+mkBetaReplayCustomToolCall v1 v2 v3 = BetaReplayCustomToolCall Omitted Omitted v1 Omitted Omitted v2 v3 Omitted mempty
+
 data BetaItem = BetaItemInputMessage BetaInputMessage
   | BetaItemMessage BetaReplayMessage
   | BetaItemFileSearchCall BetaFileSearchToolCall
-  | BetaItemComputerCall BetaComputerToolCall
+  | BetaItemComputerCall BetaReplayComputerToolCall
   | BetaItemComputerCallOutput BetaComputerCallOutputItemParam
-  | BetaItemWebSearchCall BetaWebSearchToolCall
-  | BetaItemFunctionCall BetaFunctionToolCall
+  | BetaItemWebSearchCall BetaReplayWebSearchToolCall
+  | BetaItemFunctionCall BetaReplayFunctionToolCall
   | BetaItemFunctionCallOutput BetaFunctionCallOutputItemParam
   | BetaItemAgentMessage BetaAgentMessageItemParam
   | BetaItemMultiAgentCall BetaMultiAgentCallItemParam
@@ -1988,7 +2260,7 @@ data BetaItem = BetaItemInputMessage BetaInputMessage
   | BetaItemClockCallOutput ClockCallOutputItemParam
   | BetaItemCompaction BetaCompactionSummaryItemParam
   | BetaItemImageGenerationCall BetaImageGenToolCall
-  | BetaItemCodeInterpreterCall BetaCodeInterpreterToolCall
+  | BetaItemCodeInterpreterCall BetaReplayCodeInterpreterToolCall
   | BetaItemShellCall BetaFunctionShellCallItemParam
   | BetaItemShellCallOutput BetaFunctionShellCallOutputItemParam
   | BetaItemApplyPatchCall BetaApplyPatchToolCallItemParam
@@ -1996,9 +2268,9 @@ data BetaItem = BetaItemInputMessage BetaInputMessage
   | BetaItemMcpListTools BetaMCPListTools
   | BetaItemMcpApprovalRequest BetaMCPApprovalRequest
   | BetaItemMcpApprovalResponse BetaMCPApprovalResponse
-  | BetaItemMcpCall BetaMCPToolCall
+  | BetaItemMcpCall BetaReplayMCPToolCall
   | BetaItemCustomToolCallOutput BetaCustomToolCallOutputItemParam
-  | BetaItemCustomToolCall BetaCustomToolCall deriving (Eq, Show)
+  | BetaItemCustomToolCall BetaReplayCustomToolCall deriving (Eq, Show)
 instance ToJSON BetaItem where
   toJSON x = case x of
     BetaItemInputMessage y -> toJSON y
@@ -2792,6 +3064,7 @@ instance ToJSON BetaReasoningDeadline where
 instance FromJSON BetaReasoningDeadline where
   parseJSON = withObject "BetaReasoningDeadline" $ \o -> do
     literal o "type" "reasoning_deadline"
+    Constraints.utcField False o "deadline"
     BetaReasoningDeadline <$> field o "agent"
       <*> o .: "id"
       <*> o .: "deadline"
@@ -3128,6 +3401,7 @@ instance FromJSON BetaResponsesFunctionCallOutputItemParam where
     check (hasTag o "output" ["input_audio"]) "expected input_audio in output"
     limits o "name" (Just (1)) (Just (128)) False
     limits o "namespace" (Just (1)) (Just (128)) False
+    Constraints.identifierField "_-" o "namespace"
     BetaResponsesFunctionCallOutputItemParam <$> field o "agent"
       <*> field o "id"
       <*> field o "call_id"
@@ -3417,6 +3691,7 @@ instance FromJSON BetaUrlCitationParam where
     literal o "type" "url_citation"
     limits o "start_index" (Just (0)) Nothing False
     limits o "end_index" (Just (0)) Nothing False
+    Constraints.uriField o "url"
     BetaUrlCitationParam <$> o .: "start_index"
       <*> o .: "end_index"
       <*> o .: "url"
@@ -3500,11 +3775,13 @@ instance ToJSON BetaVideoMetadataCallItemParam where
     ]
 instance FromJSON BetaVideoMetadataCallItemParam where
   parseJSON = withObject "BetaVideoMetadataCallItemParam" $ \o -> do
-    Constraints.videoSource o
     limits o "call_id" (Just (1)) (Just (64)) False
     literal o "type" "video_metadata_call"
     limits o "video_id" (Just (1)) (Just (64)) False
+    Constraints.utf8Limit 64 o "video_id"
     limits o "file_id" (Just (1)) (Just (64)) False
+    Constraints.utf8Limit 64 o "file_id"
+    Constraints.videoSource o
     BetaVideoMetadataCallItemParam <$> field o "agent"
       <*> o .: "call_id"
       <*> o .: "id"
@@ -3585,9 +3862,9 @@ instance ToJSON BetaVideoMetadataCallOutputItemParam where
     ]
 instance FromJSON BetaVideoMetadataCallOutputItemParam where
   parseJSON = withObject "BetaVideoMetadataCallOutputItemParam" $ \o -> do
-    Constraints.videoMetadata o
     limits o "call_id" (Just (1)) (Just (64)) False
     literal o "type" "video_metadata_call_output"
+    Constraints.videoMetadata o
     BetaVideoMetadataCallOutputItemParam <$> field o "agent"
       <*> o .: "call_id"
       <*> field o "id"
@@ -3681,16 +3958,18 @@ instance ToJSON BetaVideoReadCallItemParam where
     ]
 instance FromJSON BetaVideoReadCallItemParam where
   parseJSON = withObject "BetaVideoReadCallItemParam" $ \o -> do
-    Constraints.videoSource o
     limits o "call_id" (Just (1)) (Just (64)) False
     literal o "type" "video_read_call"
     limits o "video_id" (Just (1)) (Just (64)) False
+    Constraints.utf8Limit 64 o "video_id"
     limits o "file_id" (Just (1)) (Just (64)) False
+    Constraints.utf8Limit 64 o "file_id"
     limits o "compression" (Just (0)) (Just (1)) False
     literal o "status" "completed"
     limits o "start_seconds" (Just (0)) Nothing False
     limits o "end_seconds" (Just (0)) Nothing True
     limits o "modalities" (Just (1)) (Just (2)) False
+    Constraints.videoSource o
     BetaVideoReadCallItemParam <$> field o "agent"
       <*> o .: "call_id"
       <*> o .: "id"
@@ -3780,10 +4059,10 @@ instance ToJSON BetaVideoReadCallOutputItemParam where
     ]
 instance FromJSON BetaVideoReadCallOutputItemParam where
   parseJSON = withObject "BetaVideoReadCallOutputItemParam" $ \o -> do
-    Constraints.videoOutput o
     limits o "call_id" (Just (1)) (Just (64)) False
     literal o "type" "video_read_call_output"
     literal o "status" "completed"
+    Constraints.videoOutput o
     BetaVideoReadCallOutputItemParam <$> field o "agent"
       <*> o .: "call_id"
       <*> field o "id"

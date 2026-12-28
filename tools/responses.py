@@ -22,20 +22,24 @@ OPERATIONS = {
     "Getinputtokencounts": "CountInputTokens", "Compactconversation": "Compact",
 }
 
-# These schemas connect request fields to extensible reply unions. Keep
-# outgoing configuration entries, replay parts and their annotations closed.
-# The concrete payloads and the stable/beta implementations stay shared.
+# Shared schemas leading to extensible reply unions need closed request types.
 REQUEST_TYPES = {
+    "FileSearchTool", "Filters", "CompoundFilter",
+    "ComputerAction", "ComputerActionList", "Results", "WebSearchResult",
+    "ToolCallCaller", "MCPToolCallError", "ResponseTextParam", "TextResponseFormatConfiguration",
     "OutputMessageContent", "OutputTextContent", "Annotation",
     "ToolsArray", "Tool", "ReplayTool", "ConfigurationToolUpdate",
     "ReplaceToolUpdateParam", "IncrementalToolUpdateParam", "ConfigurationToolEntry",
     "ToolDefinitionEntryParam", "ToolReferenceEntryParam",
     "ConfigurationToolDefinition", "ConfigurationToolRef",
 }
+REPLAY_CALLS = ("ComputerToolCall", "WebSearchToolCall", "FunctionToolCall",
+                "CustomToolCall", "CodeInterpreterToolCall", "MCPToolCall")
 REQUEST_TOOL_FIELDS = {
     "CreateResponse", "CreateResponseProperties", "ResponsesClientEventResponseCreate",
     "CompactResponseMethodPublicBody", "AdditionalToolsItemParam", "ResponseConfigurationUpdateItemParam",
 }
+REQUEST_TEXT_FIELDS = {"CreateResponse", "CreateResponseProperties", "ResponsesClientEventResponseCreate", "TokenCountsBody"}
 
 
 def refs(node):
@@ -203,14 +207,53 @@ def bounds(low, high):
     return " ".join("Nothing" if v is None else f"(Just ({v}))" for v in (low, high))
 
 
-def restrictions(prop, node):
-    value = non_null(node)
-    if value.get("pattern") == "^[A-Za-z0-9_.-]+$":
-        yield "validLane o"
+# Patterns on record fields, including nullable branches. Conditional audio
+# formats and inline video media have separate checks in Constraints.
+PATTERNS = {
+    "^[A-Za-z0-9_.-]+$": 'identifierField "_.-"',
+    r"^(?![\s\S]*[\r\n])[a-zA-Z0-9_.-]+$": 'identifierField "_.-"',
+    "^[a-zA-Z0-9_-]+$": 'identifierField "_-"',
+    "^[A-Za-z0-9._~:-]+$": 'identifierField "._~:-"',
+    "^tunnel_[a-z0-9]{32}$": "tunnelField",
+    "^file[a-zA-Z0-9_-]*$": "fileIdField",
+    "^[A-Za-z][A-Za-z0-9_-]*$": "serverLabelField",
+    "Z$": "utcField False",
+    "(Z|[+]00:00)$": "utcField True",
+}
+
+# These limits are specified in the descriptions at the frozen revision.
+DESCRIBED_LIMITS = {
+    ("FileSearchTool", "max_num_results"): {"minimum": 1, "maximum": 50},
+    ("RankingOptions", "score_threshold"): {"minimum": 0, "maximum": 1},
+    ("FileSearchToolCallResultsValueElement", "score"): {"minimum": 0, "maximum": 1},
+    ("TextResponseFormatJsonSchema", "name"): {"maxLength": 64, "pattern": "^[a-zA-Z0-9_-]+$"},
+    ("TokenCountsBody", "personality"): {"maxLength": 64},
+}
+
+
+def restrictions(record, prop, node):
+    value = {**DESCRIBED_LIMITS.get((record.removeprefix("Request"), prop), {}), **non_null(node)}
+    if "$ref" in value and ref_name(value).removeprefix("Beta") == "Metadata":
+        yield f'Constraints.metadataField o "{prop}"'
     low = next((value[k] for k in ("minimum", "exclusiveMinimum", "minLength", "minItems") if k in value), None)
     high = next((value[k] for k in ("maximum", "maxLength", "maxItems") if k in value), None)
     if low is not None or high is not None:
         yield f'limits o "{prop}" {bounds(low, high)} {"exclusiveMinimum" in value}'
+    if "UTF-8 bytes" in value.get("description", ""):
+        yield f'Constraints.utf8Limit {value["maxLength"]} o "{prop}"'
+    pattern = value.get("pattern")
+    if pattern in PATTERNS:
+        yield f'Constraints.{PATTERNS[pattern]} o "{prop}"'
+    elif pattern and (record, prop) not in {("InputAudioUrlParam", "audio_url"),
+                                            ("VideoFrameParam", "image_url"), ("VideoAudioParam", "audio_url")}:
+        raise ValueError(f"unmapped pattern for {record}.{prop}: {pattern}")
+    fmt = value.get("format")
+    if fmt == "byte" and (record, prop) == ("ResponseContentPartBufferAppendEvent", "data"):
+        yield f'Constraints.audioChunkField o "{prop}"'
+    elif fmt == "uri":
+        yield f'Constraints.uriField o "{prop}"'
+    elif fmt not in (None, "float", "unixtime"):
+        raise ValueError(f"unmapped format for {record}.{prop}: {fmt}")
     if "contains" in value:
         tag = value["contains"]["properties"]["type"]["const"]
         yield f'check (hasTag o "{prop}" ["{tag}"]) "expected {tag} in {prop}"'
@@ -225,6 +268,28 @@ class Generator:
         self.shared = shared
         self.exports = {}
         self.source = []
+        self.dependencies = collections.defaultdict(set)
+        self.open_unions = set()
+
+    def uses(self, name, typ):
+        # Field types may be wrapped in lists, Maybe, Optional or NonEmpty.
+        self.dependencies[name].update(re.findall(r"\b[A-Z]\w*", typ))
+
+    def check_request_types(self):
+        # Follow the generated types, not just schema refs. A shared record
+        # can otherwise reintroduce a reply-only fallback several levels down.
+        roots = ("CreateResponse", "TokenCountsBody", "CompactResponseMethodPublicBody", "ResponsesClientEvent")
+        pending = collections.deque([[p + root] for root in roots for p in ("", "Beta")])
+        seen = set()
+        while pending:
+            path = pending.popleft()
+            name = path[-1]
+            if name in seen:
+                continue
+            seen.add(name)
+            if name in self.open_unions:
+                raise ValueError("extensible union in request: " + " -> ".join(path))
+            pending.extend(path + [child] for child in sorted(self.dependencies.get(name, ())))
 
     def emit(self, name, code, data=True):
         if name in self.exports:
@@ -268,8 +333,15 @@ class Generator:
         return {prop["const"]} if "const" in prop else set(prop["enum"])
 
     def generate(self, name, node, closed_variants=False):
+        if name == "RequestCompoundFilter":
+            # The nested and root filter unions have exactly the same tags.
+            if choices(node["properties"]["filters"]["items"]) != choices(self.schemas["Filters"]):
+                raise ValueError("unmapped compound filter member")
+            self.record(name, node, type="CompoundFilterType", filters="[RequestFilters]")
+            return
         result = self.shape(name, node, closed_variants)
         if result != name:
+            self.uses(name, result)
             self.emit(name, f"type {name} = {result}", False)
 
     def shape(self, name, node, closed_variants=False):
@@ -305,7 +377,22 @@ class Generator:
         if kind == "object":
             values = node.get("additionalProperties")
             if isinstance(values, dict) and values:
-                return app("KeyMap", self.shape(name + "Entry", values, closed_variants))
+                entries = app("KeyMap", self.shape(name + "Entry", values, closed_variants))
+                if "maxProperties" in node or "propertyNames" in node:
+                    self.uses(name, entries)
+                    maximum = node["maxProperties"]
+                    key_limit = node["propertyNames"]["maxLength"]
+                    accessor = lower(name.removesuffix("Value")) + "Entries"
+                    self.emit(name, "\n".join([
+                        f"newtype {name} = {name} {{ {accessor} :: {entries} }} deriving (Eq, Show)",
+                        f"instance FromJSON {name} where",
+                        f'  parseJSON = withObject "{name}" $ \\o -> do',
+                        f"    Constraints.mapBounds {maximum} {key_limit} o",
+                        f"    {name} <$> traverse parseJSON o",
+                        f"instance ToJSON {name} where",
+                        f"  toJSON = toJSON . {accessor}"]))
+                    return name
+                return entries
             return "Object"
         return {"string": "Text", "integer": "Integer", "number": "Scientific",
                 "boolean": "Bool", None: "Value"}[kind]
@@ -358,9 +445,7 @@ class Generator:
             "VideoFrameParam": 'inlineMedia o "image_url"',
             "VideoAudioParam": 'inlineMedia o "audio_url"',
         }
-        if base in media:
-            checks.append("Constraints." + media[base])
-        elif "if" in node:
+        if "if" in node and base not in media:
             raise ValueError(f"unmapped conditional schema {name}")
         if base.startswith("ResponseAudio") and base.endswith("Event"):
             props.setdefault("response_id", {"type": "string"})
@@ -408,11 +493,13 @@ class Generator:
                 checks.append(f'literal o "{key}" {tag}')
                 enc.append(f'required "{key}" ({tag} :: Text)')
                 continue
-            checks.extend(restrictions(key, prop))
+            checks.extend(restrictions(base, key, prop))
             suffix = pascal(key)
             field = lower(name) + suffix
-            outbound = closed_variants or (key == "tools" and base in REQUEST_TOOL_FIELDS)
+            outbound = (closed_variants or (key == "tools" and base in REQUEST_TOOL_FIELDS)
+                        or (key == "text" and base in REQUEST_TEXT_FIELDS))
             typ = field_types.get(key) or self.shape(name + suffix, prop, outbound)
+            self.uses(name, typ)
             if key in req:
                 params.append(typ)
                 args.append("v" + str(len(params)))
@@ -425,6 +512,9 @@ class Generator:
                 decoder = f'field o "{key}"'
             dec.append(decoder)
             fields.append(f"{field} :: {typ}")
+        if base in media:
+            # Check bounds before decoding large inline payloads.
+            checks.append("Constraints." + media[base])
         keys = quoted(list(props))
         other = "mempty"
         if node.get("additionalProperties") is False:
@@ -496,7 +586,8 @@ class Generator:
             raise ValueError("unmapped response instruction")
         variants = {ref_name(unwrap(v)): v for v in choices(self.schemas[prefix + "Item"])}
         selected = ["OutputMessage", "InputMessage", "CustomToolCallOutput", "FunctionCallOutputItemParam",
-                    "ToolSearchOutputItemParam", "AdditionalToolsItemParam", "ResponseConfigurationUpdateItemParam"]
+                    "ToolSearchOutputItemParam", "AdditionalToolsItemParam", "ResponseConfigurationUpdateItemParam",
+                    *REPLAY_CALLS]
         if prefix == "Beta":
             selected.append("AgentMessageItemParam")
         records = [variants[prefix + n] for n in selected]
@@ -508,6 +599,8 @@ class Generator:
         source = ref_name(unwrap(variant))
         base = source.removeprefix("Beta")
         schema = self.schemas[source]
+        if base in REPLAY_CALLS:
+            return source, "parseJSON"
         # An unfamiliar part in one message union must never hide a malformed
         # known part from the other. The media exclusions also apply on replies.
         if base == "OutputMessage":
@@ -535,7 +628,9 @@ class Generator:
             field = "output" if base == "FunctionCallOutputItemParam" else "content"
             return typ, f'withoutParts "{field}" ["input_audio", "input_video_reference"]'
         if base == "ResponseConfigurationUpdateItemParam":
-            self.record(typ, schema, reasoning=source + "Reasoning", text=source + "Text")
+            self.record(typ, schema, reasoning=source + "Reasoning", text=prefix + "ResponseConfigurationUpdateText")
+        elif base == "ToolSearchOutputItemParam":
+            self.record(typ, schema, tools="[ReturnedSearchTool]")
         else:
             self.record(typ, schema, tools="[ReplayTool]")
         return typ, "parseJSON"
@@ -543,6 +638,7 @@ class Generator:
     def union(self, name, node, closed_variants=False, *, preserve_unknown_tags=False):
         base = name.removeprefix("Beta")
         prefix = "Beta" if base != name else ""
+        closed_variants = closed_variants or base in ("ResponseContextTool", "ToolSearchOutputTool")
         key = node.get("discriminator", {}).get("propertyName", "type")
         variants = choices(node)
         if base == "ResponseSteerInputItem":
@@ -603,9 +699,19 @@ class Generator:
             elif base == "Item" and ref_name(v) == prefix + "OutputMessage":
                 typ = prefix + "ReplayMessage"
                 self.record(typ, self.resolve(v), closed_variants=True, status=prefix + "OutputMessageStatus")
+            elif base == "Item" and ref_name(v).removeprefix("Beta") in REPLAY_CALLS:
+                # Close nested actions, results, errors and callers on replay.
+                # Reuse the reply's enum types, which are already closed.
+                source = ref_name(v)
+                typ = prefix + "Replay" + source.removeprefix("Beta")
+                record = self.resolve(v)
+                enums = {k: source + pascal(k) for k, prop in record["properties"].items() if "enum" in prop}
+                self.record(typ, record, closed_variants=True, **enums)
             else:
                 option = ctor + "Param" if base == "InjectToolResult" else f"{name}Option{i}"
                 typ = self.shape(option, v, closed_variants)
+            if typ == "ToolSearchOutputNamespaceToolParam" and base == "ReturnedSearchTool":
+                typ = "ReturnedSearchNamespace"
             if typ == "NamespaceToolParam" and base in ("Tool", "ReplayTool", "ConfigurationToolDefinition"):
                 typ = "ReturnedNamespace"
             if "not" in variant and base != "ReturnedInstruction":
@@ -615,6 +721,7 @@ class Generator:
                 if base == "Item":
                     self.custom_output_param(prefix)
                 typ += "ItemParam"
+            self.uses(name, typ)
             cases.append(app(ctor, typ))
             enc.append(f"    {ctor} y -> toJSON y")
             branch = self.resolve(v)
@@ -623,7 +730,7 @@ class Generator:
             if branch.get("type") == "array" and ("minItems" in branch or "maxItems" in branch):
                 decoder = "boundedArray " + bounds(branch.get("minItems"), branch.get("maxItems"))
             parser = f"{ctor} <$> {decoder} x"
-            if typ == "MCPTool" and (closed_variants or base in ("ToolSearchOutputTool", "ResponseContextTool")):
+            if typ == "MCPTool" and closed_variants:
                 parser = f"Constraints.mcpEndpoint o *> ({parser})"
             dec.append(parser)
             for tag in tags:
@@ -637,20 +744,20 @@ class Generator:
             parser = [f'  parseJSON x = withObject "{name}" (\\o -> do',
                       f'    tag <- o .: "{key}"', "    case (tag :: Text) of"]
             parser += [f'      {quoted(k)} -> ' + " <|> ".join(ps) for k, ps in by_tag.items()]
-            # Loaded tools and token counts use closed subsets. Returned search
-            # results use ReplayTool and retain unfamiliar definitions.
+            # Requests use closed subsets. Unfamiliar replies stay inspectable.
             if closed_variants or base in ("ResponsesClientEvent", "ResponsesWebSocketStreamEventPayload", "InjectToolResult",
-                        "ToolSearchOutputTool", "ResponseContextTool",
                         "InputContent", "InputAudioFormat",
                         "InputAudioParam", "VideoReferenceParam", "VideoInputItemParam") or "Param" in base:
                 parser.append(f'      _ -> fail "unrecognized {name}") x')
             else:
+                self.open_unions.add(name)
                 cases.append(f"Unknown{name} Object")
                 enc.append(f"    Unknown{name} o -> Object o")
                 parser.append(f"      _ -> pure (Unknown{name} o)) x")
         else:
             parser = []
             if preserve_unknown_tags:
+                self.open_unions.add(name)
                 # Dispatch before trying the codecs. A malformed known item
                 # must never become an unknown object after a parse failure.
                 known = quoted(sorted(self.reply_tags(node)))
@@ -727,6 +834,7 @@ instance FromJSON {name} where
                 modules[module] = set(self.exports)
         if set(self.schemas) != self.shared | declared:
             raise ValueError(f"unmapped types: {self.schemas.keys() - self.shared - declared}")
+        self.check_request_types()
         return files
 
     def module(self, module, members, modules):
@@ -743,10 +851,14 @@ instance FromJSON {name} where
                     self.generate("Request" + name, node, closed_variants=True)
                 if name == "ToolChoiceParam":
                     self.union("ReturnedToolChoice", node, preserve_unknown_tags=True)
-                if name == "NamespaceToolParam":
-                    # The inline member union is extensible only on the server.
-                    self.union("ReturnedNamespaceMember", node["properties"]["tools"]["items"])
-                    self.record("ReturnedNamespace", node, tools="NonEmpty ReturnedNamespaceMember")
+                if name == "ToolSearchOutputTool":
+                    self.union("ReturnedSearchTool", node)
+                if name in ("NamespaceToolParam", "ToolSearchOutputNamespaceToolParam"):
+                    # Loaded functions allow dotted names. Preserve that distinction
+                    # inside returned instructions, including future member tags.
+                    result = "ReturnedNamespace" if name == "NamespaceToolParam" else "ReturnedSearchNamespace"
+                    self.union(result + "Member", node["properties"]["tools"]["items"])
+                    self.record(result, node, tools="NonEmpty " + result + "Member")
         source = "\n\n".join(self.source)
         tokens = set(re.findall(r"\w+", source))
         imports = ["import Control.Applicative ((<|>))"] if "<|>" in source else []

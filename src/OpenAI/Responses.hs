@@ -3,14 +3,19 @@
 module OpenAI.Responses
   ( module OpenAI.Responses.Types
   , module OpenAI.Responses.HTTP
-  , replayMessage, betaReplayMessage
-  , textCreate, socketCreate, functionResult, continueFunction, socketContinueFunction
+  , replayMessage, betaReplayMessage, replayItem, betaReplayItem, replayFileSearchTool
+  , textCreate, socketCreate, bufferAppend, functionResult, continueFunction, socketContinueFunction
   , Terminal(..), terminal, betaTerminal
   ) where
 
-import Data.Aeson (Object)
+import Data.Aeson (FromJSON, Object, ToJSON, fromJSON, toJSON)
+import qualified Data.Aeson as JSON
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Base64 as Base64
 import Data.Text (Text)
+import qualified Data.Text.Encoding as TE
 import OpenAI.Responses.HTTP
+import OpenAI.Responses.Internal.Constraints (audioChunkLimit)
 import OpenAI.Responses.Types
 
 textCreate :: Text -> Text -> CreateResponse
@@ -26,6 +31,55 @@ socketCreate model input = mkResponsesClientEventResponseCreate
   { responsesClientEventResponseCreateModel = Present model
   , responsesClientEventResponseCreateInput = Present input
   }
+
+-- | Construct an independent WebSocket audio append from one byte to 256 KiB
+-- of raw audio. The buffer ID and optional lane must also pass the wire checks.
+bufferAppend :: Text -> Optional Text -> BS.ByteString -> Maybe ResponseContentPartBufferAppendEvent
+bufferAppend buffer lane bytes
+  | BS.null bytes || BS.length bytes > audioChunkLimit = Nothing
+  | otherwise = checkedConversion (ResponseContentPartBufferAppendEvent buffer lane encoded)
+  where
+    encoded = TE.decodeUtf8 (Base64.encode bytes)
+
+-- | Only items supported by the request schema can be replayed. Keep the
+-- original output if conversion fails, including any unknown nested objects.
+replayItem :: OutputItem -> Maybe Item
+replayItem = checkedConversion
+
+-- | Like 'replayItem', retaining beta agent fields.
+betaReplayItem :: BetaOutputItem -> Maybe BetaItem
+betaReplayItem = checkedConversion
+
+-- Use the generated request decoder so that nested limits and discriminator
+-- rules agree with a request read directly from the wire.
+checkedConversion :: (ToJSON a, FromJSON b) => a -> Maybe b
+checkedConversion value = case fromJSON (toJSON value) of
+  JSON.Success result -> Just result
+  JSON.Error _ -> Nothing
+
+-- | Copy a returned file-search tool into a request. Report the first
+-- unsupported filter, even inside several nested and/or groups.
+replayFileSearchTool :: FileSearchTool -> Either Object RequestFileSearchTool
+replayFileSearchTool tool = do
+  filters <- case fileSearchToolFilters tool of
+    Omitted -> Right Omitted
+    Present value -> Present <$> traverse convert value
+  pure RequestFileSearchTool
+    { requestFileSearchToolVectorStoreIds = fileSearchToolVectorStoreIds tool
+    , requestFileSearchToolMaxNumResults = fileSearchToolMaxNumResults tool
+    , requestFileSearchToolRankingOptions = fileSearchToolRankingOptions tool
+    , requestFileSearchToolFilters = filters
+    , requestFileSearchToolExtra = fileSearchToolExtra tool
+    }
+  where
+    convert (FiltersComparisonFilter f) = Right (RequestFiltersComparisonFilter f)
+    convert (FiltersCompoundFilter f) = compound f
+    convert (UnknownFilters raw) = Left raw
+    compound (CompoundFilter op children) =
+      RequestFiltersCompoundFilter . RequestCompoundFilter op <$> traverse child children
+    child (CompoundFilterFiltersElementComparisonFilter f) = Right (RequestFiltersComparisonFilter f)
+    child (CompoundFilterFiltersElementCompoundFilter f) = compound f
+    child (UnknownCompoundFilterFiltersElement raw) = Left raw
 
 -- | Prepare an assistant message for 'ItemMessage'. Return the first
 -- unsupported part or annotation intact, without dropping any content.

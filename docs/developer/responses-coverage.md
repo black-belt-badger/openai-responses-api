@@ -23,7 +23,11 @@ The Python command without `--examples` only checks the inventory and generated 
 It enumerates the Responses operations against a fixed ID map, follows schema and shared
 response references (including error bodies), adds the socket roots, and recomputes
 both the TSV and the Haskell sources. It rejects missing or additional operations,
-unmapped references, a different snapshot or drift in any generated file. An added
+unmapped references, a different snapshot or drift in any generated file. It
+also follows the generated field types from the six HTTP bodies and two socket
+command roots. If an extensible reply union becomes reachable, the check reports
+the path to that union. Opaque extension maps and caller-supplied JSON remain
+outside that traversal. An added
 union member changes the inventory and codec even when the new member has no component name.
 Use `--write` to regenerate after editing the generator. Ordinary builds need neither Python
 nor the snapshot. No code or curl command from the document is executed.
@@ -41,6 +45,9 @@ on two transports is checked twice. Another 482 negative checks supply only the
 discriminator for events, items, tools and content whose other fields are required.
 The independent tests in [HttpSpec](../../test/HttpSpec.hs) and [ProtocolSpec](../../test/ProtocolSpec.hs)
 also test construction, projections, malformed known variants and forward compatibility.
+[FilterAttributesSpec](../../test/FilterAttributesSpec.hs) and
+[WireConstraintsSpec](../../test/WireConstraintsSpec.hs) exercise the #75 review
+fixtures, recursive filters, map limits, identifiers and audio appends.
 
 ## HTTP
 
@@ -104,6 +111,14 @@ Do not resend accepted steering input. A consumed buffer belongs to its connecti
 and lane. Audio, images and encrypted content stay in their JSON wire representation.
 There is no advertised binary HTTP success for these operations.
 
+The pinned `ResponseContentPartBufferAppendEvent` requires a nonempty standard
+base64 string. Both command decoders check each chunk independently, including
+padding and the 256 KiB decoded limit. The limit comes from the event description.
+The client must check the 512 KiB control frame limit on the actual JSON bytes.
+An Aeson object no longer carries the original whitespace and escapes. Buffer
+lifetime, cumulative size, duration and acknowledgement ordering also require
+session state.
+
 ### Reconciliation and limits
 
 * `ResponsesClientEventResponseCreate` inherits HTTP creation properties, but its own
@@ -125,6 +140,27 @@ There is no advertised binary HTTP success for these operations.
   closed types include configuration definitions and references in add, remove
   and replace. They prevent passing unknown reply variants to request encoders.
   Caller-provided JSON such as function parameter schemas stays untouched.
+* File search has separate `RequestFileSearchTool` and `FileSearchTool` records.
+  `RequestFilters` admits the eight comparison operators and recursive `and`
+  and `or` groups. The same type is used inside each group. Replies preserve
+  new filter tags at every depth. `replayFileSearchTool` reports the first
+  unsupported object. Result attributes enforce `maxProperties`, `propertyNames`
+  and the string branch of `additionalProperties` independently. The nullable map
+  wraps `VectorStoreFileAttributesValue`. Its entries can be strings, numbers
+  or booleans. Metadata has the same 16/64/512 limits and accepts only strings.
+  The snapshot describes these metadata limits, the 1–50 result count and
+  the 0–1 score and ranking threshold ranges in prose.
+* Create and token counting use `RequestResponseTextParam` for text output
+  options. A returned `ResponseTextParam` can include an unfamiliar format.
+  The request JSON schema format name accepts 1–64 ASCII letters, digits,
+  underscores or dashes. The schema itself remains opaque. The token-count
+  personality is an open string of up to 64 characters.
+* Six call records are shared between `Item` and `OutputItem` upstream.
+  Replay uses `Replay…` records for computer, web search, function, custom,
+  code interpreter and MCP calls. Their nested actions, results, callers,
+  outputs and errors have closed discriminators. `replayItem` and
+  `betaReplayItem` check for request compatibility. The original output types
+  remain extensible inside responses and instruction lists.
 * On input, `NamespaceToolParam` admits only function and custom members.
   On output, `ReturnedNamespace` keeps the same fields and non-empty membership.
   An unfamiliar string tag yields `UnknownReturnedNamespaceMember` with the raw
@@ -132,6 +168,9 @@ There is no advertised binary HTTP success for these operations.
   snapshots, terminal events, returned items and array-valued `instructions`.
   `ReturnedInstruction` uses the input item shapes for this last case, with
   reply tool codecs for tool search results, extra tools and configuration.
+  In a tool-search instruction `ReturnedSearchTool` and `ReturnedSearchNamespace`
+  follow the loaded function schema. It allows dots in addition to the ASCII
+  letters, digits, underscores and dashes allowed in an ordinary namespace.
 * The inventory shows `ToolChoiceParam` and `InputItem` where the snapshot shares
   request and reply schemas. Stable and beta replies use `ReturnedToolChoice`
   for the three string modes and eight object alternatives. Only objects with
@@ -154,7 +193,9 @@ There is no advertised binary HTTP success for these operations.
   apply to HTTP snapshots and to the snapshots in SSE and WebSocket events.
 * The MCP endpoint fields are individually optional. Their descriptions require
   a request to supply at least one of `server_url`, `connector_id` or `tunnel_id`.
-  Request decoders check their presence. The token-count `input` union has
+  Request decoders check their presence. A supplied server URL must be a URI.
+  A tunnel ID must match `^tunnel_[a-z0-9]{32}$` even if a second endpoint
+  is present. The token-count `input` union has
   independent limits of 131,072 items or 10,485,760 characters.
 * The inventory shows the snapshot's `ResponseSteerInputItem` union. Its description
   reserves function outputs for future use, and `ResponseSteerInput` narrows the
@@ -216,8 +257,17 @@ There is no advertised binary HTTP success for these operations.
   discriminators, closed objects, direct field bounds, string and array lengths within unions
   and selected cross-field rules. For example, a function result string in a request
   can contain up to 10,485,760 characters. Lengths count Unicode code points.
+  Video IDs with an explicit 64-byte limit also check UTF-8 length. URI
+  checks are purely syntactic. UTC clock, reminder and deadline fields
+  require `Z` on output and also accept `+00:00` on input.
   Cross-field checks cover mutually exclusive conversation and parent IDs, streaming
   options, raw PCM format, execution-dependent video IDs and media payloads.
+* Inline audio and video read data URLs follow the [Fetch processing order][data-url]
+  (checked 2026-12-28). The decoder percent-decodes the payload once, keeps
+  literal `+` signs and checks strict base64. It preserves the original URL
+  for replay. The pinned `_VideoAudioParam` and `_VideoFrameParam` patterns
+  also require the first base64 character to be literal. Bare WebSocket
+  buffer appends reject percent escapes.
 * The codecs do not provide full JSON Schema validation, media decoding, model-specific
   option validation or execution of caller-provided JSON schemas. Record construction
   itself does not check every value constraint. Keep field extensions for forward
@@ -230,3 +280,4 @@ There is no advertised binary HTTP success for these operations.
 
 [spec]: https://github.com/openai/openai-openapi/blob/62d7cac5fbb5ed2cc44ebe113812ed4b490a18a4/openapi.json
 [ws]: https://developers.openai.com/api/docs/guides/websocket-mode/
+[data-url]: https://fetch.spec.whatwg.org/#data-url-processor

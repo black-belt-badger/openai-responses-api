@@ -78,3 +78,22 @@ probe copied a returned buffer reference into an assistant message. The earlier
 decoder check left both public request encoders able to send it. Replay now
 has closed part and annotation types. Checked conversions return the first
 unsupported object before a caller can put the message in a request.
+
+The #75 review of `9f07ac8` found that file search reused the extensible
+reply filter even inside request groups. Map entry parsing also missed
+cardinality and key lengths. The request graph now checks for reachable
+reply fallbacks, including text formats and nested tool calls. The generated
+attribute map checks its own bounds before decoding its entries.
+
+The same review found that a buffer append accepted invalid base64, a loaded
+function admitted spaces and a malformed tunnel counted as an MCP endpoint.
+The generator now dispatches checks by pattern and format. The original
+reviewer fixtures are offline regression tests. New controls cover the
+decoded chunk boundary and distinguish dotted loaded names from ordinary
+namespace names. The findings and fixes concern wire behavior in the
+candidate. Publication and hosted interoperability remain unverified.
+
+A follow-up #40 probe used the same WAV with literal and percent-escaped
+padding. The escaped form failed in audio inputs and video read replay.
+The decoder now percent-decodes the payload once for the base64 check and
+keeps the original URL. Bare buffer appends still require plain base64.

@@ -38,6 +38,11 @@ characters and video metadata or read diagnostics within 1–2,000 characters.
 Request decoders check these limits. Record constructors accept arbitrary text.
 Use temporary buffer references only in user messages on a socket `response.create`.
 
+For the `text` options on create and token counting, start with
+`R.mkRequestResponseTextParam`. Set `R.requestResponseTextParamFormat` to
+`R.Present (R.RequestTextResponseFormatConfigurationJsonObject R.mkResponseFormatJsonObject)`
+for JSON object output. Reply formats can include unfamiliar server variants.
+
 ## Replay an assistant message
 
 Use `replayMessage` to check a returned `OutputMessage` before sending it again.
@@ -55,6 +60,14 @@ Import `Object` from `Data.Aeson`. On beta, use `betaReplayMessage` with
 WebSocket create accept these items. To construct a replay directly, use
 `mkReplayMessage` or `mkBetaReplayMessage` with `RequestOutputMessageContent`
 text and refusal parts.
+
+To replay a whole output item, `R.replayItem` returns `Just item` only if the
+wire value fits the request schema. Wrap the result with `R.InputItemItem`.
+Use `R.betaReplayItem` and `R.BetaInputItemItem` on beta. Keep the original
+output when conversion returns `Nothing`. For example, a returned function
+call can carry a new caller type that a replay request cannot send. To answer
+a call using its original ID, use `R.functionResult` or `R.continueFunction`
+as in the [example](Example.hs).
 
 ## Choose tools for a request
 
@@ -79,7 +92,28 @@ For example, a `ToolFunction f` can supply `RequestToolFunction f`. Inspect
 `returnedNamespaceTools` for `UnknownReturnedNamespaceMember` before rebuilding
 a namespace. That constructor holds the complete unrecognized object.
 
-For MCP definitions, supply `server_url`, `connector_id` or `tunnel_id`.
+For file search, use `mkRequestFileSearchTool`. The same `RequestFilters` type
+works at the root and inside each `and` or `or` group.
+
+```haskell
+search :: R.RequestTool
+search = R.RequestToolFileSearch ((R.mkRequestFileSearchTool ["vs_local"])
+  { R.requestFileSearchToolFilters = R.Present (Just selected) })
+  where
+    selected = R.RequestFiltersComparisonFilter
+      (R.ComparisonFilter R.ComparisonFilterTypeEq "tag" (R.ComparisonFilterValueText "example"))
+```
+
+Use `R.replayFileSearchTool` to convert a returned `FileSearchTool` into a
+`RequestFileSearchTool`. A `Left` holds the first unfamiliar filter object.
+Read a non-null result's attributes with `R.vectorStoreFileAttributesEntries`.
+The map permits up to 16 entries, keys of up to 64 characters, and values
+that are booleans, numbers or strings of up to 512 characters.
+
+For MCP definitions, supply a `server_url` URI, `connector_id` or `tunnel_id`.
+A tunnel ID is `tunnel_` followed by 32 lowercase ASCII letters or digits.
+Ordinary function names in a namespace accept ASCII letters, digits, `_`
+and `-`. Loaded functions inside a tool-search namespace also accept `.`.
 For token counts, limit array input to 131,072 items. Request decoders check
 these conditions. When constructing records directly, check the values yourself.
 
@@ -98,6 +132,11 @@ customResult = R.InputItemItem (R.ItemCustomToolCallOutput
 For results containing audio, use `mkResponsesCustomToolCallOutputItemParam`
 or its beta counterpart. Check unfamiliar parts in returned tool results before
 constructing a new request.
+
+Inline audio and video read data URLs keep their original spelling, including
+padding written as `%3D`. For video read audio and frames, leave the first
+base64 character unescaped. Use plain base64 without URL escapes for WebSocket
+buffer appends.
 
 ## Inspect replies
 
@@ -156,6 +195,14 @@ while `previous_response_id` identifies a parent. Keep both when continuing
 on a named lane. Set the desired lane and any per-turn options on the record
 returned by `socketContinueFunction`. Never automatically repeat a turn with
 uncertain acceptance.
+
+To append audio, pass a buffer ID, optional lane and a strict `ByteString` of
+raw audio to `R.bufferAppend`. It returns `Nothing` for an invalid ID, lane,
+empty input or more than 256 KiB. It encodes each chunk independently with
+standard base64. Wrap the result in `R.ClientContentPartBufferAppend` or
+`R.BetaClientContentPartBufferAppend`. Wait for `content_part_buffer.appended`
+before the next append or create. Do not retry an append after losing the
+connection with acceptance uncertain.
 
 For `ClientSteer`, supply text or a non-empty list of user messages. For example,
 `R.mkResponseSteerInputItem (R.UserMessageItemParamContentText "next")` omits

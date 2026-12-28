@@ -3,18 +3,111 @@
 -- | Cross-field rules and request constraints on shared wire types.
 module OpenAI.Responses.Internal.Constraints
   ( lineage, streamingOptions, mcpEndpoint, itemReference, audioFormat
+  , identifierField, fileIdField, serverLabelField, tunnelField, utcField, uriField
+  , audioChunkField, audioChunkLimit, mapBounds, metadataField, utf8Limit
   , videoSource, videoMetadata, videoOutput, inlineMedia
   ) where
 
 import Control.Monad (unless, when)
 import Data.Aeson (Key, Object, Value(..), (.:))
+import qualified Data.Aeson.Key as Key
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser)
-import Data.Char (isAscii, isAlphaNum)
+import qualified Data.ByteString as BS
+import qualified Data.ByteString.Base64 as Base64
+import Data.Char (isAscii, isAlpha, isAlphaNum, isHexDigit)
 import Data.Foldable (toList)
 import Data.List (nub)
+import Data.Maybe (isJust)
 import qualified Data.Text as T
+import qualified Data.Text.Encoding as TE
+import Data.Time (UTCTime, defaultTimeLocale, parseTimeM)
+import Network.HTTP.Types.URI (urlDecode)
+import Network.URI (isURI)
 import OpenAI.Responses.Internal.Wire (check, forbid, tagOf)
+
+-- Non-string and absent values are handled by the enclosing field decoder.
+textField :: Object -> Key -> (T.Text -> Bool) -> Parser ()
+textField o key predicate = case KM.lookup key o of
+  Just (String value) -> check (predicate value) ("invalid " ++ T.unpack (Key.toText key))
+  _ -> pure ()
+
+utf8Limit :: Int -> Object -> Key -> Parser ()
+utf8Limit bytes o key = textField o key ((<= bytes) . BS.length . TE.encodeUtf8)
+
+identifierChar :: String -> Char -> Bool
+identifierChar extra c = isAscii c && (isAlphaNum c || c `elem` extra)
+
+identifierField :: String -> Object -> Key -> Parser ()
+identifierField extra o key = textField o key $ \value ->
+  not (T.null value) && T.all (identifierChar extra) value
+
+fileIdField :: Object -> Key -> Parser ()
+fileIdField o key = textField o key $ \value ->
+  "file" `T.isPrefixOf` value && T.all (identifierChar "_-") value
+
+serverLabelField :: Object -> Key -> Parser ()
+serverLabelField o key = textField o key $ \value -> case T.uncons value of
+  Just (c, rest) -> isAscii c && isAlpha c && T.all (identifierChar "_-") rest
+  Nothing -> False
+
+tunnelField :: Object -> Key -> Parser ()
+tunnelField o key = textField o key $ \value -> case T.stripPrefix "tunnel_" value of
+  Just suffix -> T.length suffix == 32 && T.all lowerOrDigit suffix
+  Nothing -> False
+  where lowerOrDigit c = ('a' <= c && c <= 'z') || ('0' <= c && c <= '9')
+
+-- Input timestamps also permit an explicit zero offset. Keep the original text.
+utcField :: Bool -> Object -> Key -> Parser ()
+utcField allowOffset o key = textField o key $ \value ->
+  case T.stripSuffix "Z" value of
+    Just stamp -> valid stamp
+    Nothing -> allowOffset && maybe False valid (T.stripSuffix "+00:00" value)
+  where
+    valid stamp = not ("." `T.isSuffixOf` stamp)
+      && isJust (parseTimeM False defaultTimeLocale "%Y-%m-%dT%H:%M:%S%Q" (T.unpack stamp) :: Maybe UTCTime)
+
+uriField :: Object -> Key -> Parser ()
+uriField o key = textField o key valid
+  where
+    -- Avoid building a linked list of characters for multi-MiB inline media.
+    valid url
+      | "data:" `T.isPrefixOf` url
+      , (header, bytes) <- T.breakOn "," url
+      , not (T.null bytes)
+      , T.all (identifierChar "+/=%") (T.drop 1 bytes) =
+          isURI (T.unpack header) && all validEscape (drop 1 (T.splitOn "%" bytes))
+      | otherwise = isURI (T.unpack url)
+    validEscape chunk = let hex = T.take 2 chunk in T.length hex == 2 && T.all isHexDigit hex
+
+-- Each append is an independently padded standard Base64 stream. The last
+-- quartet can encode one, two or three bytes, even at the same encoded length.
+audioChunkLimit :: Int
+audioChunkLimit = 256 * 1024
+
+audioChunkField :: Object -> Key -> Parser ()
+audioChunkField o key = textField o key $ \value ->
+  T.length value <= 4 * ((audioChunkLimit + 2) `div` 3)
+    && case Base64.decode (TE.encodeUtf8 value) of
+      Right bytes -> BS.length bytes <= audioChunkLimit
+      Left _ -> False
+
+mapBounds :: Int -> Int -> Object -> Parser ()
+mapBounds count keyLength o =
+  check (KM.size o <= count && all ((<= keyLength) . T.length . Key.toText) (KM.keys o))
+    "map exceeds the maximum count or key length"
+
+-- Metadata has the same size limits as file attributes but only string values.
+-- Leave omitted and null metadata to the enclosing record.
+metadataField :: Object -> Key -> Parser ()
+metadataField o key = case KM.lookup key o of
+  Just (Object entries) -> do
+    mapBounds 16 64 entries
+    check (all valid (KM.elems entries)) "invalid metadata value"
+  _ -> pure ()
+  where
+    valid (String value) = T.length value <= 512
+    valid _ = False
 
 supplied :: Object -> Key -> Bool
 supplied o key = case KM.lookup key o of
@@ -47,16 +140,16 @@ itemReference o = unless (supplied o "type") $ forbid o ["role", "content"]
 audioFormat :: Object -> Parser ()
 audioFormat o = do
   url <- o .: "audio_url"
-  let (prefix, rest) = T.breakOn ";" url
-      declared = KM.lookup "format" o >>= tagOf
+  let declared = KM.lookup "format" o >>= tagOf
       formats =
-        [ ("data:audio/" <> alias, "audio/" <> canonical)
+        [ ("audio/" <> alias, "audio/" <> canonical)
         | (canonical, aliases) <- [ ("pcm", ["pcm"]), ("wav", ["wav","wave","x-wav"])
                                   , ("mpeg", ["mpeg","mp3"]), ("mp4", ["mp4","m4a","x-m4a"])
                                   , ("webm", ["webm"]), ("ogg", ["ogg"]) ]
         , alias <- aliases ]
-  case lookup prefix formats of
-    Just expected | not (T.null rest) ->
+  (media, _) <- dataUrl url
+  case lookup media formats of
+    Just expected ->
       check (declared == Just expected || (declared == Nothing && expected /= "audio/pcm"))
         "audio format missing or incompatible with data URL"
     _ -> fail "expected an audio data URL"
@@ -100,14 +193,31 @@ videoOutput o = case KM.lookup "output" o of
 inlineMedia :: Object -> Key -> Parser ()
 inlineMedia o key = do
   url <- o .: key
-  let (header, bytes) = T.breakOn "," (T.stripStart url)
-      allowed = if key == "image_url" then ["image/png","image/jpeg"]
+  (media, payload) <- dataUrl (T.stripStart url)
+  -- The video frame and audio patterns require a literal first base64 character.
+  check (not ("%" `T.isPrefixOf` payload)) "escaped initial video media character"
+  let allowed = if key == "image_url" then ["image/png","image/jpeg"]
                 else map ("audio/" <>) ["pcm","wav","wave","x-wav","mp4","m4a","x-m4a"]
-      isBase64 c = isAscii c && (isAlphaNum c || c == '+' || c == '/')
+  check (media `elem` allowed) "invalid inline media type"
+
+-- Validate the encoding but keep the original spelling for the wire record.
+dataUrl :: T.Text -> Parser (T.Text, T.Text)
+dataUrl url = do
+  body <- maybe (fail "expected a data URL") pure (T.stripPrefix "data:" url)
+  let (header, rest) = T.breakOn "," body
+      payload = T.stripStart (T.drop 1 rest)
+      bytes = TE.encodeUtf8 payload
+      -- Decode once, keeping literal '+' bytes. A malformed escape leaves a
+      -- '%' behind, which the strict base64 decoder rejects.
+      base64 = if "%" `T.isInfixOf` payload then urlDecode False bytes else bytes
+      marker p = T.toLower p == "base64"
+      parameter p = let (name, value) = T.breakOn "=" p in not (T.null name || T.null value)
   case T.splitOn ";" header of
     media : params -> do
-      check (media `elem` map ("data:" <>) allowed && "base64" `elem` map T.toLower params)
-        "expected inline base64 media"
-      check (maybe False (isBase64 . fst) (T.uncons (T.stripStart (T.drop 1 bytes))))
-        "missing base64 media"
+      check (length (filter marker params) == 1 && all (\p -> marker p || parameter p) params)
+        "invalid data URL parameters"
+      check (not (T.null payload)) "missing base64 media"
+      case Base64.decode base64 of
+        Left _ -> fail "invalid base64 media"
+        Right _ -> pure (media, payload)
     [] -> fail "empty media URL"

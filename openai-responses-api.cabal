@@ -41,16 +41,23 @@ library
   build-depends:
       aeson
     , base >=4.20 && <5
+    , base64-bytestring
+    , bytestring
+    , http-types
+    , network-uri
     , scientific
     , text
+    , time
   default-language: Haskell2010
 
 test-suite openai-responses-api-spec
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
+      FilterAttributesSpec
       HttpSpec
       ProtocolSpec
+      WireConstraintsSpec
       WireSpec
       Paths_openai_responses_api
   hs-source-dirs:

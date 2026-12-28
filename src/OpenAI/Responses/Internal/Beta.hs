@@ -367,7 +367,7 @@ data BetaCreateResponse = BetaCreateResponse
   , betaCreateResponseModel :: Optional ModelIdsResponses
   , betaCreateResponseBackground :: Optional (Maybe Bool)
   , betaCreateResponseMaxToolCalls :: Optional (Maybe Integer)
-  , betaCreateResponseText :: Optional ResponseTextParam
+  , betaCreateResponseText :: Optional RequestResponseTextParam
   , betaCreateResponseTools :: Optional RequestToolsArray
   , betaCreateResponseToolChoice :: Optional ToolChoiceParam
   , betaCreateResponsePrompt :: Optional Prompt
@@ -437,6 +437,7 @@ instance FromJSON BetaCreateResponse where
     Constraints.lineage o
     Constraints.streamingOptions o
     forbid o ["stream_id"]
+    Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
     limits o "temperature" (Just (0)) (Just (2)) False
     limits o "top_p" (Just (0)) (Just (1)) False
@@ -521,7 +522,7 @@ data BetaCreateResponseProperties = BetaCreateResponseProperties
   , betaCreateResponsePropertiesModel :: Optional ModelIdsResponses
   , betaCreateResponsePropertiesBackground :: Optional (Maybe Bool)
   , betaCreateResponsePropertiesMaxToolCalls :: Optional (Maybe Integer)
-  , betaCreateResponsePropertiesText :: Optional ResponseTextParam
+  , betaCreateResponsePropertiesText :: Optional RequestResponseTextParam
   , betaCreateResponsePropertiesTools :: Optional RequestToolsArray
   , betaCreateResponsePropertiesToolChoice :: Optional ToolChoiceParam
   , betaCreateResponsePropertiesPrompt :: Optional Prompt
@@ -589,6 +590,7 @@ instance FromJSON BetaCreateResponseProperties where
     Constraints.lineage o
     Constraints.streamingOptions o
     forbid o ["stream_id"]
+    Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
     limits o "temperature" (Just (0)) (Just (2)) False
     limits o "top_p" (Just (0)) (Just (1)) False
@@ -1282,6 +1284,7 @@ instance FromJSON BetaReturnedInstructionFunctionCallOutputItem where
     literal o "type" "function_call_output"
     limits o "name" (Just (1)) (Just (128)) False
     limits o "namespace" (Just (1)) (Just (128)) False
+    Constraints.identifierField "_-" o "namespace"
     BetaReturnedInstructionFunctionCallOutputItem <$> field o "agent"
       <*> field o "id"
       <*> field o "call_id"
@@ -1300,7 +1303,7 @@ data BetaReturnedInstructionToolSearchOutputItem = BetaReturnedInstructionToolSe
   , betaReturnedInstructionToolSearchOutputItemId :: Optional (Maybe Text)
   , betaReturnedInstructionToolSearchOutputItemCallId :: Optional (Maybe Text)
   , betaReturnedInstructionToolSearchOutputItemExecution :: Optional ToolSearchExecutionType
-  , betaReturnedInstructionToolSearchOutputItemTools :: [ReplayTool]
+  , betaReturnedInstructionToolSearchOutputItemTools :: [ReturnedSearchTool]
   , betaReturnedInstructionToolSearchOutputItemStatus :: Optional (Maybe FunctionCallItemStatus)
   , betaReturnedInstructionToolSearchOutputItemExtra :: Object
   } deriving (Eq, Show)
@@ -1326,7 +1329,7 @@ instance FromJSON BetaReturnedInstructionToolSearchOutputItem where
       <*> field o "status"
       <*> pure (extras o ["agent", "id", "call_id", "type", "execution", "tools", "status"])
 
-mkBetaReturnedInstructionToolSearchOutputItem :: [ReplayTool] -> BetaReturnedInstructionToolSearchOutputItem
+mkBetaReturnedInstructionToolSearchOutputItem :: [ReturnedSearchTool] -> BetaReturnedInstructionToolSearchOutputItem
 mkBetaReturnedInstructionToolSearchOutputItem v1 = BetaReturnedInstructionToolSearchOutputItem Omitted Omitted Omitted Omitted v1 Omitted mempty
 
 data BetaReturnedInstructionAdditionalToolsItem = BetaReturnedInstructionAdditionalToolsItem
@@ -1359,7 +1362,7 @@ data BetaReturnedInstructionConfigurationUpdateItem = BetaReturnedInstructionCon
   { betaReturnedInstructionConfigurationUpdateItemAgent :: Optional (Maybe BetaAgentTagParam)
   , betaReturnedInstructionConfigurationUpdateItemId :: Optional (Maybe Text)
   , betaReturnedInstructionConfigurationUpdateItemReasoning :: Optional BetaResponseConfigurationUpdateItemParamReasoning
-  , betaReturnedInstructionConfigurationUpdateItemText :: Optional BetaResponseConfigurationUpdateItemParamText
+  , betaReturnedInstructionConfigurationUpdateItemText :: Optional BetaResponseConfigurationUpdateText
   , betaReturnedInstructionConfigurationUpdateItemTools :: Optional ConfigurationToolUpdate
   , betaReturnedInstructionConfigurationUpdateItemExtra :: Object
   } deriving (Eq, Show)
@@ -1441,6 +1444,12 @@ data BetaReturnedInstruction = BetaReturnedInstructionMessage BetaOutputMessage
   | BetaReturnedInstructionToolSearchOutput BetaReturnedInstructionToolSearchOutputItem
   | BetaReturnedInstructionAdditionalTools BetaReturnedInstructionAdditionalToolsItem
   | BetaReturnedInstructionConfigurationUpdate BetaReturnedInstructionConfigurationUpdateItem
+  | BetaReturnedInstructionComputerCall BetaComputerToolCall
+  | BetaReturnedInstructionWebSearchCall BetaWebSearchToolCall
+  | BetaReturnedInstructionFunctionCall BetaFunctionToolCall
+  | BetaReturnedInstructionCustomToolCall BetaCustomToolCall
+  | BetaReturnedInstructionCodeInterpreterCall BetaCodeInterpreterToolCall
+  | BetaReturnedInstructionMcpCall BetaMCPToolCall
   | BetaReturnedInstructionAgentMessage BetaReturnedInstructionAgentMessageItem
   | BetaReturnedInstructionInputItem BetaInputItem
   | UnknownBetaReturnedInstruction Object deriving (Eq, Show)
@@ -1453,6 +1462,12 @@ instance ToJSON BetaReturnedInstruction where
     BetaReturnedInstructionToolSearchOutput y -> toJSON y
     BetaReturnedInstructionAdditionalTools y -> toJSON y
     BetaReturnedInstructionConfigurationUpdate y -> toJSON y
+    BetaReturnedInstructionComputerCall y -> toJSON y
+    BetaReturnedInstructionWebSearchCall y -> toJSON y
+    BetaReturnedInstructionFunctionCall y -> toJSON y
+    BetaReturnedInstructionCustomToolCall y -> toJSON y
+    BetaReturnedInstructionCodeInterpreterCall y -> toJSON y
+    BetaReturnedInstructionMcpCall y -> toJSON y
     BetaReturnedInstructionAgentMessage y -> toJSON y
     BetaReturnedInstructionInputItem y -> toJSON y
     UnknownBetaReturnedInstruction o -> Object o
@@ -1466,6 +1481,12 @@ instance FromJSON BetaReturnedInstruction where
     <|> BetaReturnedInstructionToolSearchOutput <$> parseJSON x
     <|> BetaReturnedInstructionAdditionalTools <$> parseJSON x
     <|> BetaReturnedInstructionConfigurationUpdate <$> parseJSON x
+    <|> BetaReturnedInstructionComputerCall <$> parseJSON x
+    <|> BetaReturnedInstructionWebSearchCall <$> parseJSON x
+    <|> BetaReturnedInstructionFunctionCall <$> parseJSON x
+    <|> BetaReturnedInstructionCustomToolCall <$> parseJSON x
+    <|> BetaReturnedInstructionCodeInterpreterCall <$> parseJSON x
+    <|> BetaReturnedInstructionMcpCall <$> parseJSON x
     <|> BetaReturnedInstructionAgentMessage <$> withoutParts "content" ["input_audio", "input_video_reference"] x
     <|> BetaReturnedInstructionInputItem <$> parseJSON x
 
@@ -1566,6 +1587,7 @@ instance ToJSON BetaResponse where
     ]
 instance FromJSON BetaResponse where
   parseJSON = withObject "BetaResponse" $ \o -> do
+    Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
     limits o "temperature" (Just (0)) (Just (2)) False
     limits o "top_p" (Just (0)) (Just (1)) False
@@ -4113,7 +4135,7 @@ data BetaResponsesClientEventResponseCreate = BetaResponsesClientEventResponseCr
   , betaResponsesClientEventResponseCreatePreviousResponseId :: Optional (Maybe Text)
   , betaResponsesClientEventResponseCreateModel :: Optional ModelIdsResponses
   , betaResponsesClientEventResponseCreateMaxToolCalls :: Optional (Maybe Integer)
-  , betaResponsesClientEventResponseCreateText :: Optional ResponseTextParam
+  , betaResponsesClientEventResponseCreateText :: Optional RequestResponseTextParam
   , betaResponsesClientEventResponseCreateTools :: Optional RequestToolsArray
   , betaResponsesClientEventResponseCreateToolChoice :: Optional ToolChoiceParam
   , betaResponsesClientEventResponseCreatePrompt :: Optional Prompt
@@ -4179,8 +4201,9 @@ instance FromJSON BetaResponsesClientEventResponseCreate where
     Constraints.lineage o
     forbid o ["stream", "background", "background_options", "stream_options"]
     literal o "type" "response.create"
-    validLane o
     limits o "stream_id" (Just (1)) (Just (256)) False
+    Constraints.identifierField "_.-" o "stream_id"
+    Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
     limits o "temperature" (Just (0)) (Just (2)) False
     limits o "top_p" (Just (0)) (Just (1)) False
@@ -4605,7 +4628,7 @@ data BetaTokenCountsBody = BetaTokenCountsBody
   , betaTokenCountsBodyInput :: Optional (Maybe BetaTokenCountsBodyInputValue)
   , betaTokenCountsBodyPreviousResponseId :: Optional (Maybe Text)
   , betaTokenCountsBodyTools :: Optional (Maybe [ResponseContextTool])
-  , betaTokenCountsBodyText :: Optional (Maybe ResponseTextParam)
+  , betaTokenCountsBodyText :: Optional (Maybe RequestResponseTextParam)
   , betaTokenCountsBodyReasoning :: Optional (Maybe Reasoning)
   , betaTokenCountsBodyTruncation :: Optional TruncationEnum
   , betaTokenCountsBodyInstructions :: Optional (Maybe Text)
@@ -4634,6 +4657,7 @@ instance ToJSON BetaTokenCountsBody where
 instance FromJSON BetaTokenCountsBody where
   parseJSON = withObject "BetaTokenCountsBody" $ \o -> do
     Constraints.lineage o
+    limits o "personality" Nothing (Just (64)) False
     BetaTokenCountsBody <$> field o "model"
       <*> field o "access_programs"
       <*> field o "input"

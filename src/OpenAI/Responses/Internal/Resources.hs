@@ -172,6 +172,8 @@ module OpenAI.Responses.Internal.Resources
   , ResponseStreamOptions
   , ResponseTextParam(..)
   , mkResponseTextParam
+  , RequestResponseTextParam(..)
+  , mkRequestResponseTextParam
   , ResponseToolUsage(..)
   , mkResponseToolUsage
   , ServiceTierEnum(..)
@@ -441,6 +443,7 @@ instance ToJSON ComputerScreenshotContent where
 instance FromJSON ComputerScreenshotContent where
   parseJSON = withObject "ComputerScreenshotContent" $ \o -> do
     literal o "type" "computer_screenshot"
+    Constraints.uriField o "image_url"
     ComputerScreenshotContent <$> o .: "image_url"
       <*> o .: "file_id"
       <*> o .: "detail"
@@ -532,6 +535,7 @@ instance ToJSON CreateModelResponseProperties where
     ]
 instance FromJSON CreateModelResponseProperties where
   parseJSON = withObject "CreateModelResponseProperties" $ \o -> do
+    Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
     limits o "temperature" (Just (0)) (Just (2)) False
     limits o "top_p" (Just (0)) (Just (1)) False
@@ -586,7 +590,7 @@ data CreateResponse = CreateResponse
   , createResponseModel :: Optional ModelIdsResponses
   , createResponseBackground :: Optional (Maybe Bool)
   , createResponseMaxToolCalls :: Optional (Maybe Integer)
-  , createResponseText :: Optional ResponseTextParam
+  , createResponseText :: Optional RequestResponseTextParam
   , createResponseTools :: Optional RequestToolsArray
   , createResponseToolChoice :: Optional ToolChoiceParam
   , createResponsePrompt :: Optional Prompt
@@ -654,6 +658,7 @@ instance FromJSON CreateResponse where
     Constraints.lineage o
     Constraints.streamingOptions o
     forbid o ["stream_id"]
+    Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
     limits o "temperature" (Just (0)) (Just (2)) False
     limits o "top_p" (Just (0)) (Just (1)) False
@@ -737,7 +742,7 @@ data CreateResponseProperties = CreateResponseProperties
   , createResponsePropertiesModel :: Optional ModelIdsResponses
   , createResponsePropertiesBackground :: Optional (Maybe Bool)
   , createResponsePropertiesMaxToolCalls :: Optional (Maybe Integer)
-  , createResponsePropertiesText :: Optional ResponseTextParam
+  , createResponsePropertiesText :: Optional RequestResponseTextParam
   , createResponsePropertiesTools :: Optional RequestToolsArray
   , createResponsePropertiesToolChoice :: Optional ToolChoiceParam
   , createResponsePropertiesPrompt :: Optional Prompt
@@ -803,6 +808,7 @@ instance FromJSON CreateResponseProperties where
     Constraints.lineage o
     Constraints.streamingOptions o
     forbid o ["stream_id"]
+    Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
     limits o "temperature" (Just (0)) (Just (2)) False
     limits o "top_p" (Just (0)) (Just (1)) False
@@ -1554,6 +1560,7 @@ instance ToJSON MisalignmentErrorDetailsResource where
 instance FromJSON MisalignmentErrorDetailsResource where
   parseJSON = withObject "MisalignmentErrorDetailsResource" $ \o -> do
     limits o "review_target" (Just (1)) (Just (96)) False
+    Constraints.identifierField "._~:-" o "review_target"
     MisalignmentErrorDetailsResource <$> field o "review_target"
       <*> field o "error_type"
       <*> field o "detailed_explanation"
@@ -1605,6 +1612,7 @@ instance ToJSON ModelResponseProperties where
     ]
 instance FromJSON ModelResponseProperties where
   parseJSON = withObject "ModelResponseProperties" $ \o -> do
+    Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
     limits o "temperature" (Just (0)) (Just (2)) False
     limits o "top_p" (Just (0)) (Just (1)) False
@@ -2365,6 +2373,7 @@ instance FromJSON ReturnedInstructionFunctionCallOutputItem where
     literal o "type" "function_call_output"
     limits o "name" (Just (1)) (Just (128)) False
     limits o "namespace" (Just (1)) (Just (128)) False
+    Constraints.identifierField "_-" o "namespace"
     ReturnedInstructionFunctionCallOutputItem <$> field o "id"
       <*> field o "call_id"
       <*> o .: "output"
@@ -2381,7 +2390,7 @@ data ReturnedInstructionToolSearchOutputItem = ReturnedInstructionToolSearchOutp
   { returnedInstructionToolSearchOutputItemId :: Optional (Maybe Text)
   , returnedInstructionToolSearchOutputItemCallId :: Optional (Maybe Text)
   , returnedInstructionToolSearchOutputItemExecution :: Optional ToolSearchExecutionType
-  , returnedInstructionToolSearchOutputItemTools :: [ReplayTool]
+  , returnedInstructionToolSearchOutputItemTools :: [ReturnedSearchTool]
   , returnedInstructionToolSearchOutputItemStatus :: Optional (Maybe FunctionCallItemStatus)
   , returnedInstructionToolSearchOutputItemExtra :: Object
   } deriving (Eq, Show)
@@ -2405,7 +2414,7 @@ instance FromJSON ReturnedInstructionToolSearchOutputItem where
       <*> field o "status"
       <*> pure (extras o ["id", "call_id", "type", "execution", "tools", "status"])
 
-mkReturnedInstructionToolSearchOutputItem :: [ReplayTool] -> ReturnedInstructionToolSearchOutputItem
+mkReturnedInstructionToolSearchOutputItem :: [ReturnedSearchTool] -> ReturnedInstructionToolSearchOutputItem
 mkReturnedInstructionToolSearchOutputItem v1 = ReturnedInstructionToolSearchOutputItem Omitted Omitted Omitted v1 Omitted mempty
 
 data ReturnedInstructionAdditionalToolsItem = ReturnedInstructionAdditionalToolsItem
@@ -2434,7 +2443,7 @@ mkReturnedInstructionAdditionalToolsItem v1 = ReturnedInstructionAdditionalTools
 data ReturnedInstructionConfigurationUpdateItem = ReturnedInstructionConfigurationUpdateItem
   { returnedInstructionConfigurationUpdateItemId :: Optional (Maybe Text)
   , returnedInstructionConfigurationUpdateItemReasoning :: Optional ResponseConfigurationUpdateItemParamReasoning
-  , returnedInstructionConfigurationUpdateItemText :: Optional ResponseConfigurationUpdateItemParamText
+  , returnedInstructionConfigurationUpdateItemText :: Optional ResponseConfigurationUpdateText
   , returnedInstructionConfigurationUpdateItemTools :: Optional ConfigurationToolUpdate
   , returnedInstructionConfigurationUpdateItemExtra :: Object
   } deriving (Eq, Show)
@@ -2465,6 +2474,12 @@ data ReturnedInstruction = ReturnedInstructionMessage OutputMessage
   | ReturnedInstructionToolSearchOutput ReturnedInstructionToolSearchOutputItem
   | ReturnedInstructionAdditionalTools ReturnedInstructionAdditionalToolsItem
   | ReturnedInstructionConfigurationUpdate ReturnedInstructionConfigurationUpdateItem
+  | ReturnedInstructionComputerCall ComputerToolCall
+  | ReturnedInstructionWebSearchCall WebSearchToolCall
+  | ReturnedInstructionFunctionCall FunctionToolCall
+  | ReturnedInstructionCustomToolCall CustomToolCall
+  | ReturnedInstructionCodeInterpreterCall CodeInterpreterToolCall
+  | ReturnedInstructionMcpCall MCPToolCall
   | ReturnedInstructionInputItem InputItem
   | UnknownReturnedInstruction Object deriving (Eq, Show)
 instance ToJSON ReturnedInstruction where
@@ -2476,6 +2491,12 @@ instance ToJSON ReturnedInstruction where
     ReturnedInstructionToolSearchOutput y -> toJSON y
     ReturnedInstructionAdditionalTools y -> toJSON y
     ReturnedInstructionConfigurationUpdate y -> toJSON y
+    ReturnedInstructionComputerCall y -> toJSON y
+    ReturnedInstructionWebSearchCall y -> toJSON y
+    ReturnedInstructionFunctionCall y -> toJSON y
+    ReturnedInstructionCustomToolCall y -> toJSON y
+    ReturnedInstructionCodeInterpreterCall y -> toJSON y
+    ReturnedInstructionMcpCall y -> toJSON y
     ReturnedInstructionInputItem y -> toJSON y
     UnknownReturnedInstruction o -> Object o
 instance FromJSON ReturnedInstruction where
@@ -2488,6 +2509,12 @@ instance FromJSON ReturnedInstruction where
     <|> ReturnedInstructionToolSearchOutput <$> parseJSON x
     <|> ReturnedInstructionAdditionalTools <$> parseJSON x
     <|> ReturnedInstructionConfigurationUpdate <$> parseJSON x
+    <|> ReturnedInstructionComputerCall <$> parseJSON x
+    <|> ReturnedInstructionWebSearchCall <$> parseJSON x
+    <|> ReturnedInstructionFunctionCall <$> parseJSON x
+    <|> ReturnedInstructionCustomToolCall <$> parseJSON x
+    <|> ReturnedInstructionCodeInterpreterCall <$> parseJSON x
+    <|> ReturnedInstructionMcpCall <$> parseJSON x
     <|> ReturnedInstructionInputItem <$> parseJSON x
 
 data ResponseInstructionsValue = ResponseInstructionsValueText Text
@@ -2587,6 +2614,7 @@ instance ToJSON Response where
     ]
 instance FromJSON Response where
   parseJSON = withObject "Response" $ \o -> do
+    Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
     limits o "temperature" (Just (0)) (Just (2)) False
     limits o "top_p" (Just (0)) (Just (1)) False
@@ -2909,6 +2937,25 @@ instance FromJSON ResponseTextParam where
 mkResponseTextParam :: ResponseTextParam
 mkResponseTextParam = ResponseTextParam Omitted Omitted mempty
 
+data RequestResponseTextParam = RequestResponseTextParam
+  { requestResponseTextParamFormat :: Optional RequestTextResponseFormatConfiguration
+  , requestResponseTextParamVerbosity :: Optional Verbosity
+  , requestResponseTextParamExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON RequestResponseTextParam where
+  toJSON x = build (requestResponseTextParamExtra x)
+    [ optional "format" (requestResponseTextParamFormat x)
+    , optional "verbosity" (requestResponseTextParamVerbosity x)
+    ]
+instance FromJSON RequestResponseTextParam where
+  parseJSON = withObject "RequestResponseTextParam" $ \o -> do
+    RequestResponseTextParam <$> field o "format"
+      <*> field o "verbosity"
+      <*> pure (extras o ["format", "verbosity"])
+
+mkRequestResponseTextParam :: RequestResponseTextParam
+mkRequestResponseTextParam = RequestResponseTextParam Omitted Omitted mempty
+
 data ResponseToolUsage = ResponseToolUsage
   { responseToolUsageImageGen :: ImageGenToolUsage
   , responseToolUsageWebSearch :: WebSearchUsage
@@ -3056,7 +3103,7 @@ data TokenCountsBody = TokenCountsBody
   , tokenCountsBodyInput :: Optional (Maybe TokenCountsBodyInputValue)
   , tokenCountsBodyPreviousResponseId :: Optional (Maybe Text)
   , tokenCountsBodyTools :: Optional (Maybe [ResponseContextTool])
-  , tokenCountsBodyText :: Optional (Maybe ResponseTextParam)
+  , tokenCountsBodyText :: Optional (Maybe RequestResponseTextParam)
   , tokenCountsBodyReasoning :: Optional (Maybe Reasoning)
   , tokenCountsBodyTruncation :: Optional TruncationEnum
   , tokenCountsBodyInstructions :: Optional (Maybe Text)
@@ -3085,6 +3132,7 @@ instance ToJSON TokenCountsBody where
 instance FromJSON TokenCountsBody where
   parseJSON = withObject "TokenCountsBody" $ \o -> do
     Constraints.lineage o
+    limits o "personality" Nothing (Just (64)) False
     TokenCountsBody <$> field o "model"
       <*> field o "access_programs"
       <*> field o "input"

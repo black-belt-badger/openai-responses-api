@@ -126,6 +126,7 @@ module OpenAI.Responses.Internal.Outputs
   , MCPToolCall(..)
   , mkMCPToolCall
   , MCPToolCallError(..)
+  , RequestMCPToolCallError(..)
   , MCPToolCallStatus(..)
   , MCPToolExecutionError(..)
   , mkMCPToolExecutionError
@@ -174,6 +175,7 @@ module OpenAI.Responses.Internal.Outputs
   , SummaryTextContent(..)
   , mkSummaryTextContent
   , ToolCallCaller(..)
+  , RequestToolCallCaller(..)
   , ToolCallCallerParam(..)
   , ToolDefinitionEntryParam(..)
   , RequestToolDefinitionEntryParam(..)
@@ -184,6 +186,7 @@ module OpenAI.Responses.Internal.Outputs
   , ToolSearchOutput(..)
   , mkToolSearchOutput
   , VectorStoreFileAttributesValueEntry(..)
+  , VectorStoreFileAttributesValue(..)
   , VectorStoreFileAttributes
   , VideoAudio(..)
   , mkVideoAudio
@@ -224,10 +227,14 @@ module OpenAI.Responses.Internal.Outputs
   , WebSearchResultOption1(..)
   , mkWebSearchResultOption1
   , WebSearchResult(..)
+  , RequestWebSearchResultOption1(..)
+  , mkRequestWebSearchResultOption1
+  , RequestWebSearchResult(..)
   , WebSearchToolCallAction(..)
   , WebSearchToolCall(..)
   , mkWebSearchToolCall
   , Results
+  , RequestResults
   ) where
 
 import Control.Applicative ((<|>))
@@ -470,6 +477,7 @@ instance ToJSON ClockCallOutput where
 instance FromJSON ClockCallOutput where
   parseJSON = withObject "ClockCallOutput" $ \o -> do
     literal o "type" "clock_call_output"
+    Constraints.utcField False o "output"
     ClockCallOutput <$> o .: "id"
       <*> o .: "call_id"
       <*> o .: "output"
@@ -490,6 +498,7 @@ instance ToJSON CodeInterpreterOutputImage where
 instance FromJSON CodeInterpreterOutputImage where
   parseJSON = withObject "CodeInterpreterOutputImage" $ \o -> do
     literal o "type" "image"
+    Constraints.uriField o "url"
     CodeInterpreterOutputImage <$> o .: "url"
       <*> pure (extras o ["type", "url"])
 
@@ -634,6 +643,7 @@ instance ToJSON ComputerScreenshotImage where
 instance FromJSON ComputerScreenshotImage where
   parseJSON = withObject "ComputerScreenshotImage" $ \o -> do
     literal o "type" "computer_screenshot"
+    Constraints.uriField o "image_url"
     ComputerScreenshotImage <$> field o "image_url"
       <*> field o "file_id"
       <*> pure (extras o ["type", "image_url", "file_id"])
@@ -783,7 +793,7 @@ instance FromJSON ConfigurationToolDefinition where
       _ -> pure (UnknownConfigurationToolDefinition o)) x
 
 data RequestConfigurationToolDefinition = RequestConfigurationToolDefinitionFunction FunctionToolParam
-  | RequestConfigurationToolDefinitionFileSearch FileSearchTool
+  | RequestConfigurationToolDefinitionFileSearch RequestFileSearchTool
   | RequestConfigurationToolDefinitionComputer ComputerTool
   | RequestConfigurationToolDefinitionComputerUsePreview ComputerUsePreviewTool
   | RequestConfigurationToolDefinitionWebSearchTool WebSearchTool
@@ -989,6 +999,7 @@ instance ToJSON CurrentTimeReminder where
 instance FromJSON CurrentTimeReminder where
   parseJSON = withObject "CurrentTimeReminder" $ \o -> do
     literal o "type" "current_time_reminder"
+    Constraints.utcField False o "current_time"
     CurrentTimeReminder <$> o .: "id"
       <*> o .: "current_time"
       <*> pure (extras o ["type", "id", "current_time"])
@@ -1219,6 +1230,7 @@ instance ToJSON FileSearchToolCallResultsValueElement where
     ]
 instance FromJSON FileSearchToolCallResultsValueElement where
   parseJSON = withObject "FileSearchToolCallResultsValueElement" $ \o -> do
+    limits o "score" (Just (0)) (Just (1)) False
     FileSearchToolCallResultsValueElement <$> field o "file_id"
       <*> field o "text"
       <*> field o "filename"
@@ -2006,6 +2018,23 @@ instance FromJSON MCPToolCallError where
       "http_error" -> MCPToolCallErrorHttpError <$> parseJSON x
       _ -> pure (UnknownMCPToolCallError o)) x
 
+data RequestMCPToolCallError = RequestMCPToolCallErrorMcpProtocolError MCPProtocolError
+  | RequestMCPToolCallErrorMcpToolExecutionError MCPToolExecutionError
+  | RequestMCPToolCallErrorHttpError HTTPError deriving (Eq, Show)
+instance ToJSON RequestMCPToolCallError where
+  toJSON x = case x of
+    RequestMCPToolCallErrorMcpProtocolError y -> toJSON y
+    RequestMCPToolCallErrorMcpToolExecutionError y -> toJSON y
+    RequestMCPToolCallErrorHttpError y -> toJSON y
+instance FromJSON RequestMCPToolCallError where
+  parseJSON x = withObject "RequestMCPToolCallError" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "mcp_protocol_error" -> RequestMCPToolCallErrorMcpProtocolError <$> parseJSON x
+      "mcp_tool_execution_error" -> RequestMCPToolCallErrorMcpToolExecutionError <$> parseJSON x
+      "http_error" -> RequestMCPToolCallErrorHttpError <$> parseJSON x
+      _ -> fail "unrecognized RequestMCPToolCallError") x
+
 data MCPToolCallStatus = MCPToolCallStatusInProgress
   | MCPToolCallStatusCompleted
   | MCPToolCallStatusIncomplete
@@ -2059,6 +2088,7 @@ instance FromJSON McpToolRefParam where
   parseJSON = withObject "McpToolRefParam" $ \o -> do
     literal o "type" "mcp"
     limits o "server_label" Nothing (Just (128)) False
+    Constraints.serverLabelField o "server_label"
     limits o "name" (Just (1)) Nothing False
     closed o ["type", "server_label", "name"]
     McpToolRefParam <$> o .: "server_label"
@@ -2427,6 +2457,7 @@ instance ToJSON ReasoningDeadline where
 instance FromJSON ReasoningDeadline where
   parseJSON = withObject "ReasoningDeadline" $ \o -> do
     literal o "type" "reasoning_deadline"
+    Constraints.utcField False o "deadline"
     ReasoningDeadline <$> o .: "id"
       <*> o .: "deadline"
       <*> o .: "reason"
@@ -2624,7 +2655,7 @@ instance FromJSON ReplayTool where
       _ -> pure (UnknownReplayTool o)) x
 
 data RequestReplayTool = RequestReplayToolFunction FunctionTool
-  | RequestReplayToolFileSearch FileSearchTool
+  | RequestReplayToolFileSearch RequestFileSearchTool
   | RequestReplayToolComputer ComputerTool
   | RequestReplayToolComputerUsePreview ComputerUsePreviewTool
   | RequestReplayToolWebSearchTool WebSearchTool
@@ -2790,6 +2821,20 @@ instance FromJSON ToolCallCaller where
       "program" -> ToolCallCallerProgram <$> parseJSON x
       _ -> pure (UnknownToolCallCaller o)) x
 
+data RequestToolCallCaller = RequestToolCallCallerDirect DirectToolCallCaller
+  | RequestToolCallCallerProgram ProgramToolCallCaller deriving (Eq, Show)
+instance ToJSON RequestToolCallCaller where
+  toJSON x = case x of
+    RequestToolCallCallerDirect y -> toJSON y
+    RequestToolCallCallerProgram y -> toJSON y
+instance FromJSON RequestToolCallCaller where
+  parseJSON x = withObject "RequestToolCallCaller" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "direct" -> RequestToolCallCallerDirect <$> parseJSON x
+      "program" -> RequestToolCallCallerProgram <$> parseJSON x
+      _ -> fail "unrecognized RequestToolCallCaller") x
+
 data ToolCallCallerParam = ToolCallCallerParamDirect DirectToolCallCallerParam
   | ToolCallCallerParamProgram ProgramToolCallCallerParam deriving (Eq, Show)
 instance ToJSON ToolCallCallerParam where
@@ -2931,7 +2976,15 @@ instance FromJSON VectorStoreFileAttributesValueEntry where
     <|> VectorStoreFileAttributesValueEntryNumber <$> parseJSON x
     <|> VectorStoreFileAttributesValueEntryBool <$> parseJSON x
 
-type VectorStoreFileAttributes = Maybe (KeyMap VectorStoreFileAttributesValueEntry)
+newtype VectorStoreFileAttributesValue = VectorStoreFileAttributesValue { vectorStoreFileAttributesEntries :: KeyMap VectorStoreFileAttributesValueEntry } deriving (Eq, Show)
+instance FromJSON VectorStoreFileAttributesValue where
+  parseJSON = withObject "VectorStoreFileAttributesValue" $ \o -> do
+    Constraints.mapBounds 16 64 o
+    VectorStoreFileAttributesValue <$> traverse parseJSON o
+instance ToJSON VectorStoreFileAttributesValue where
+  toJSON = toJSON . vectorStoreFileAttributesEntries
+
+type VectorStoreFileAttributes = Maybe VectorStoreFileAttributesValue
 
 data VideoAudio = VideoAudio
   { videoAudioStartSeconds :: Scientific
@@ -3268,6 +3321,7 @@ instance ToJSON WebSearchActionFind where
 instance FromJSON WebSearchActionFind where
   parseJSON = withObject "WebSearchActionFind" $ \o -> do
     literal o "type" "find_in_page"
+    Constraints.uriField o "url"
     WebSearchActionFind <$> field o "url"
       <*> o .: "pattern"
       <*> pure (extras o ["type", "url", "pattern"])
@@ -3287,6 +3341,7 @@ instance ToJSON WebSearchActionOpenPage where
 instance FromJSON WebSearchActionOpenPage where
   parseJSON = withObject "WebSearchActionOpenPage" $ \o -> do
     literal o "type" "open_page"
+    Constraints.uriField o "url"
     WebSearchActionOpenPage <$> field o "url"
       <*> pure (extras o ["type", "url"])
 
@@ -3305,6 +3360,7 @@ instance ToJSON WebSearchActionSearchSourcesElement where
 instance FromJSON WebSearchActionSearchSourcesElement where
   parseJSON = withObject "WebSearchActionSearchSourcesElement" $ \o -> do
     literal o "type" "url"
+    Constraints.uriField o "url"
     WebSearchActionSearchSourcesElement <$> o .: "url"
       <*> pure (extras o ["type", "url"])
 
@@ -3382,6 +3438,9 @@ instance ToJSON WebSearchImageResult where
 instance FromJSON WebSearchImageResult where
   parseJSON = withObject "WebSearchImageResult" $ \o -> do
     literal o "type" "image_result"
+    Constraints.uriField o "image_url"
+    Constraints.uriField o "thumbnail_url"
+    Constraints.uriField o "source_website_url"
     WebSearchImageResult <$> o .: "image_url"
       <*> o .: "thumbnail_url"
       <*> o .: "source_website_url"
@@ -3411,6 +3470,7 @@ instance ToJSON WebSearchResultOption1 where
 instance FromJSON WebSearchResultOption1 where
   parseJSON = withObject "WebSearchResultOption1" $ \o -> do
     literal o "type" "text_result"
+    Constraints.uriField o "url"
     WebSearchResultOption1 <$> field o "url"
       <*> field o "title"
       <*> field o "snippet"
@@ -3434,6 +3494,45 @@ instance FromJSON WebSearchResult where
       "text_result" -> WebSearchResultTextResult <$> parseJSON x
       "image_result" -> WebSearchResultImageResult <$> parseJSON x
       _ -> pure (UnknownWebSearchResult o)) x
+
+data RequestWebSearchResultOption1 = RequestWebSearchResultOption1
+  { requestWebSearchResultOption1Url :: Optional Text
+  , requestWebSearchResultOption1Title :: Optional Text
+  , requestWebSearchResultOption1Snippet :: Optional Text
+  , requestWebSearchResultOption1Extra :: Object
+  } deriving (Eq, Show)
+instance ToJSON RequestWebSearchResultOption1 where
+  toJSON x = build (requestWebSearchResultOption1Extra x)
+    [ required "type" ("text_result" :: Text)
+    , optional "url" (requestWebSearchResultOption1Url x)
+    , optional "title" (requestWebSearchResultOption1Title x)
+    , optional "snippet" (requestWebSearchResultOption1Snippet x)
+    ]
+instance FromJSON RequestWebSearchResultOption1 where
+  parseJSON = withObject "RequestWebSearchResultOption1" $ \o -> do
+    literal o "type" "text_result"
+    Constraints.uriField o "url"
+    RequestWebSearchResultOption1 <$> field o "url"
+      <*> field o "title"
+      <*> field o "snippet"
+      <*> pure (extras o ["type", "url", "title", "snippet"])
+
+mkRequestWebSearchResultOption1 :: RequestWebSearchResultOption1
+mkRequestWebSearchResultOption1 = RequestWebSearchResultOption1 Omitted Omitted Omitted mempty
+
+data RequestWebSearchResult = RequestWebSearchResultTextResult RequestWebSearchResultOption1
+  | RequestWebSearchResultImageResult WebSearchImageResult deriving (Eq, Show)
+instance ToJSON RequestWebSearchResult where
+  toJSON x = case x of
+    RequestWebSearchResultTextResult y -> toJSON y
+    RequestWebSearchResultImageResult y -> toJSON y
+instance FromJSON RequestWebSearchResult where
+  parseJSON x = withObject "RequestWebSearchResult" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "text_result" -> RequestWebSearchResultTextResult <$> parseJSON x
+      "image_result" -> RequestWebSearchResultImageResult <$> parseJSON x
+      _ -> fail "unrecognized RequestWebSearchResult") x
 
 data WebSearchToolCallAction = WebSearchToolCallActionSearch WebSearchActionSearch
   | WebSearchToolCallActionOpenPage WebSearchActionOpenPage
@@ -3482,3 +3581,5 @@ mkWebSearchToolCall :: Text -> WebSearchCallStatus -> WebSearchToolCall
 mkWebSearchToolCall v1 v2 = WebSearchToolCall v1 v2 Omitted Omitted mempty
 
 type Results = Maybe [WebSearchResult]
+
+type RequestResults = Maybe [RequestWebSearchResult]

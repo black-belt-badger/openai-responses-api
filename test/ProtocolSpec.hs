@@ -421,6 +421,22 @@ spec = do
         returnedSearch tool = object
           [ "type" .= String "tool_search_output", "call_id" .= String "c", "id" .= String "i"
           , "execution" .= String "client", "status" .= String "completed", "tools" .= [tool :: Value] ]
+        checkToolPaths valid tool = do
+          let fields = ["model" .= String "m", "tools" .= [tool]]
+              body = object fields
+              command = object (("type" .= String "response.create") : fields)
+              result = searchResult "client" [tool]
+          accepted (fromJSON @R.CreateResponse body) `shouldBe` valid
+          accepted (fromJSON @R.BetaCreateResponse body) `shouldBe` valid
+          accepted (fromJSON @R.ResponsesClientEvent command) `shouldBe` valid
+          accepted (fromJSON @R.BetaResponsesClientEvent command) `shouldBe` valid
+          accepted (fromJSON @R.CompactResponseMethodPublicBody body) `shouldBe` valid
+          accepted (fromJSON @R.BetaCompactResponseMethodPublicBody body) `shouldBe` valid
+          accepted (fromJSON @R.TokenCountsBody body) `shouldBe` valid
+          accepted (fromJSON @R.BetaTokenCountsBody body) `shouldBe` valid
+          accepted (fromJSON @R.BetaResponsesClientEvent (inject [result])) `shouldBe` valid
+          forM_ [result, additional tool, update ["add" .= [definition tool]],
+                 update ["replace" .= [definition tool]]] (checkCreate valid)
 
     it "keeps known and unfamiliar namespace members typed and ordered in snapshots and terminal events" $ do
       base <- wire (snapshot "completed" "null" "null" "[]")
@@ -492,22 +508,7 @@ spec = do
           custom = object ["type" .= String "custom", "name" .= String "notify"]
           malformed = namespace [object ["type" .= String "function"]]
       forM_ [(buffer, False), (future, False), (nested, True), (namespace [member, custom], True),
-             (unusual, False), (namespace [], False), (malformed, False)] $ \(tool, valid) -> do
-        let fields = ["model" .= String "m", "tools" .= [tool]]
-            body = object fields
-            command = object (("type" .= String "response.create") : fields)
-            result = searchResult "client" [tool]
-        accepted (fromJSON @R.CreateResponse body) `shouldBe` valid
-        accepted (fromJSON @R.BetaCreateResponse body) `shouldBe` valid
-        accepted (fromJSON @R.ResponsesClientEvent command) `shouldBe` valid
-        accepted (fromJSON @R.BetaResponsesClientEvent command) `shouldBe` valid
-        accepted (fromJSON @R.CompactResponseMethodPublicBody body) `shouldBe` valid
-        accepted (fromJSON @R.BetaCompactResponseMethodPublicBody body) `shouldBe` valid
-        accepted (fromJSON @R.TokenCountsBody body) `shouldBe` valid
-        accepted (fromJSON @R.BetaTokenCountsBody body) `shouldBe` valid
-        accepted (fromJSON @R.BetaResponsesClientEvent (inject [result])) `shouldBe` valid
-        forM_ [result, additional tool, update ["add" .= [definition tool]],
-               update ["replace" .= [definition tool]]] (checkCreate valid)
+             (unusual, False), (namespace [], False), (malformed, False)] $ \(tool, valid) -> checkToolPaths valid tool
 
     it "requires a server URL, connector or tunnel for MCP definitions on input" $ do
       let tool endpoint = object (["type" .= String "mcp", "server_label" .= String "crm"] ++ endpoint)
@@ -515,17 +516,7 @@ spec = do
             , (["server_url" .= String "https://example.invalid/mcp"], True)
             , (["connector_id" .= String "connector_gmail"], True)
             , (["tunnel_id" .= String "tunnel_0123456789abcdef0123456789abcdef"], True)
-            ] $ \(endpoint, valid) -> do
-        let mcp = tool endpoint
-            body = object ["tools" .= [mcp]]
-            command = object ["type" .= String "response.create", "tools" .= [mcp]]
-        accepted (fromJSON @R.CreateResponse body) `shouldBe` valid
-        accepted (fromJSON @R.BetaCreateResponse body) `shouldBe` valid
-        accepted (fromJSON @R.ResponsesClientEvent command) `shouldBe` valid
-        accepted (fromJSON @R.BetaResponsesClientEvent command) `shouldBe` valid
-        accepted (fromJSON @R.TokenCountsBody body) `shouldBe` valid
-        forM_ [searchResult "client" [mcp], additional mcp, update ["add" .= [definition mcp]]]
-          (checkCreate valid)
+            ] $ \(endpoint, valid) -> checkToolPaths valid (tool endpoint)
 
     it "limits additional tools and configuration updates on input and keeps unfamiliar replies" $ do
       let changes tool =
@@ -539,6 +530,87 @@ spec = do
       forM_ (additional future : changes future) $ \reply -> do
         (toJSON <$> fromJSON @R.OutputItem reply) `shouldBe` Success reply
         (toJSON <$> fromJSON @R.BetaOutputItem reply) `shouldBe` Success reply
+
+    it "checks recursive filters on every outgoing tool path and preserves new reply tags" $ do
+      base <- wire (snapshot "completed" "null" "null" "[]")
+      let group op children = object ["type" .= String op, "filters" .= (children :: [Value])]
+          comparison = object ["type" .= String "eq", "key" .= String "x", "value" .= Bool True]
+          missing = object ["type" .= String "eq", "key" .= String "x"]
+          fs filt = object ["type" .= String "file_search", "vector_store_ids" .= [String "vs"], "filters" .= filt]
+      forM_ [(comparison, True, True), (future, False, True), (missing, False, False)] $
+        \(leaf, outgoing, incoming) -> forM_ [leaf, group "or" [comparison, group "and" [leaf]]] $ \filt -> do
+          let tool = fs filt
+              changes = update ["replace" .= [definition tool]]
+          checkToolPaths outgoing tool
+          checkReply incoming (Object (KM.insert "tools" (toJSON [tool]) base))
+          checkReply incoming (Object (KM.insert "output" (toJSON [returnedSearch tool, additional tool, changes]) base))
+
+    it "retains dotted loaded names beside future namespace members in returned instructions" $ do
+      base <- wire (snapshot "completed" "null" "null" "[]")
+      let loaded name = searchResult "client"
+            [namespace [object ["type" .= String "function", "name" .= String name], future]]
+          reply name = Object (KM.insert "instructions" (toJSON [loaded name]) base)
+      checkReply True (reply "get.contact")
+      checkReply False (reply "bad name")
+      checkCreate False (loaded "get.contact")
+
+  describe "nested replay variants" $ do
+    let future = object ["type" .= String "future", "details" .= [Null, Bool True]]
+        tag name = object ["type" .= String name]
+        call kind fields = object (["type" .= String kind, "id" .= String "i"] ++ fields)
+        computer field = call "computer_call"
+          ["call_id" .= String "c", "status" .= String "completed", "pending_safety_checks" .= ([] :: [Value]), field]
+        web field = call "web_search_call" ["status" .= String "completed", field]
+        variants =
+          [ ("computer action", \v -> computer ("action" .= v), tag "wait", tag "click")
+          , ("batched actions", \v -> computer ("actions" .= [tag "wait", v]), tag "wait", tag "click")
+          , ("web action", \v -> web ("action" .= v), tag "search", tag "find_in_page")
+          , ("web result", \v -> web ("results" .= [v]), tag "text_result", tag "image_result")
+          , ("interpreter output", \v -> call "code_interpreter_call"
+              ["status" .= String "completed", "container_id" .= String "b", "code" .= Null, "outputs" .= [v]],
+              object ["type" .= String "logs", "logs" .= String ""], tag "image")
+          , ("MCP error", \v -> call "mcp_call"
+              ["server_label" .= String "s", "name" .= String "n", "arguments" .= String "{}", "error" .= v],
+              object ["type" .= String "mcp_tool_execution_error", "content" .= Null], tag "http_error")
+          , ("function caller", \v -> call "function_call"
+              ["call_id" .= String "c", "name" .= String "f", "arguments" .= String "{}", "caller" .= v],
+              tag "direct", tag "program")
+          , ("custom caller", \v -> call "custom_tool_call"
+              ["call_id" .= String "c", "name" .= String "f", "input" .= String "", "caller" .= v],
+              tag "direct", tag "program")
+          ]
+    forM_ variants $ \(label, wrap, valid, malformed) ->
+      it ("checks " ++ label ++ " on replay while retaining unfamiliar replies") $ do
+        base <- wire (snapshot "completed" "null" "null" "[]")
+        forM_ [(valid, True, True), (future, False, True), (malformed, False, False)] $
+          \(part, outgoing, incoming) -> do
+            let item = wrap part
+                expected = if outgoing then Just item else Nothing
+            checkCreate outgoing item
+            forM_ ["instructions", "output"] $ \field ->
+              checkReply incoming (Object (KM.insert field (toJSON [item]) base))
+            case (fromJSON item, fromJSON item) of
+              (Success stable, Success beta) -> do
+                (toJSON <$> R.replayItem stable) `shouldBe` expected
+                (toJSON <$> R.betaReplayItem beta) `shouldBe` expected
+              _ -> incoming `shouldBe` False
+    it "keeps text formats extensible only on replies" $ do
+      base <- wire (snapshot "completed" "null" "null" "[]")
+      let requestFormat = R.RequestTextResponseFormatConfigurationJsonObject R.mkResponseFormatJsonObject
+          text = R.mkRequestResponseTextParam { R.requestResponseTextParamFormat = R.Present requestFormat }
+          options fmt = object ["format" .= fmt]
+      toJSON text `shouldBe` options (tag "json_object")
+      forM_ [(tag "json_object", True, True), (future, False, True), (tag "json_schema", False, False)] $
+        \(fmt, outgoing, incoming) -> do
+          let body = object ["text" .= options fmt]
+              command = object ["type" .= String "response.create", "text" .= options fmt]
+          accepted (fromJSON @R.CreateResponse body) `shouldBe` outgoing
+          accepted (fromJSON @R.BetaCreateResponse body) `shouldBe` outgoing
+          accepted (fromJSON @R.ResponsesClientEvent command) `shouldBe` outgoing
+          accepted (fromJSON @R.BetaResponsesClientEvent command) `shouldBe` outgoing
+          accepted (fromJSON @R.TokenCountsBody body) `shouldBe` outgoing
+          accepted (fromJSON @R.BetaTokenCountsBody body) `shouldBe` outgoing
+          checkReply incoming (Object (KM.insert "text" (options fmt) base))
 
   it "applies the 131072-item limit to the array alternative of token-count input" $
     forM_ [(131072, True), (131073, False)] $ \(size, valid) -> do

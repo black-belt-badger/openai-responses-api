@@ -23,6 +23,7 @@ module OpenAI.Responses.Internal.Tools
   , CompoundFilterType(..)
   , CompoundFilterFiltersElement(..)
   , CompoundFilter(..)
+  , RequestCompoundFilter(..)
   , ComputerEnvironment(..)
   , ComputerTool(..)
   , mkComputerTool
@@ -51,7 +52,10 @@ module OpenAI.Responses.Internal.Tools
   , EmptyModelParam
   , FileSearchTool(..)
   , mkFileSearchTool
+  , RequestFileSearchTool(..)
+  , mkRequestFileSearchTool
   , Filters(..)
+  , RequestFilters(..)
   , FunctionShellToolParamEnvironmentValue(..)
   , FunctionShellToolParam(..)
   , mkFunctionShellToolParam
@@ -126,6 +130,7 @@ module OpenAI.Responses.Internal.Tools
   , SvgReasoningParam(..)
   , mkSvgReasoningParam
   , TextResponseFormatConfiguration(..)
+  , RequestTextResponseFormatConfiguration(..)
   , TextResponseFormatJsonSchema(..)
   , mkTextResponseFormatJsonSchema
   , Tool(..)
@@ -443,6 +448,21 @@ instance FromJSON CompoundFilter where
   parseJSON = withObject "CompoundFilter" $ \o -> do
     closed o ["type", "filters"]
     CompoundFilter <$> o .: "type"
+      <*> o .: "filters"
+
+data RequestCompoundFilter = RequestCompoundFilter
+  { requestCompoundFilterType :: CompoundFilterType
+  , requestCompoundFilterFilters :: [RequestFilters]
+  } deriving (Eq, Show)
+instance ToJSON RequestCompoundFilter where
+  toJSON x = build mempty
+    [ required "type" (requestCompoundFilterType x)
+    , required "filters" (requestCompoundFilterFilters x)
+    ]
+instance FromJSON RequestCompoundFilter where
+  parseJSON = withObject "RequestCompoundFilter" $ \o -> do
+    closed o ["type", "filters"]
+    RequestCompoundFilter <$> o .: "type"
       <*> o .: "filters"
 
 data ComputerEnvironment = ComputerEnvironmentWindows
@@ -765,6 +785,7 @@ instance ToJSON FileSearchTool where
 instance FromJSON FileSearchTool where
   parseJSON = withObject "FileSearchTool" $ \o -> do
     literal o "type" "file_search"
+    limits o "max_num_results" (Just (1)) (Just (50)) False
     FileSearchTool <$> o .: "vector_store_ids"
       <*> field o "max_num_results"
       <*> field o "ranking_options"
@@ -773,6 +794,34 @@ instance FromJSON FileSearchTool where
 
 mkFileSearchTool :: [Text] -> FileSearchTool
 mkFileSearchTool v1 = FileSearchTool v1 Omitted Omitted Omitted mempty
+
+data RequestFileSearchTool = RequestFileSearchTool
+  { requestFileSearchToolVectorStoreIds :: [Text]
+  , requestFileSearchToolMaxNumResults :: Optional Integer
+  , requestFileSearchToolRankingOptions :: Optional RankingOptions
+  , requestFileSearchToolFilters :: Optional (Maybe RequestFilters)
+  , requestFileSearchToolExtra :: Object
+  } deriving (Eq, Show)
+instance ToJSON RequestFileSearchTool where
+  toJSON x = build (requestFileSearchToolExtra x)
+    [ required "type" ("file_search" :: Text)
+    , required "vector_store_ids" (requestFileSearchToolVectorStoreIds x)
+    , optional "max_num_results" (requestFileSearchToolMaxNumResults x)
+    , optional "ranking_options" (requestFileSearchToolRankingOptions x)
+    , optional "filters" (requestFileSearchToolFilters x)
+    ]
+instance FromJSON RequestFileSearchTool where
+  parseJSON = withObject "RequestFileSearchTool" $ \o -> do
+    literal o "type" "file_search"
+    limits o "max_num_results" (Just (1)) (Just (50)) False
+    RequestFileSearchTool <$> o .: "vector_store_ids"
+      <*> field o "max_num_results"
+      <*> field o "ranking_options"
+      <*> field o "filters"
+      <*> pure (extras o ["type", "vector_store_ids", "max_num_results", "ranking_options", "filters"])
+
+mkRequestFileSearchTool :: [Text] -> RequestFileSearchTool
+mkRequestFileSearchTool v1 = RequestFileSearchTool v1 Omitted Omitted Omitted mempty
 
 data Filters = FiltersComparisonFilter ComparisonFilter
   | FiltersCompoundFilter CompoundFilter
@@ -797,6 +846,28 @@ instance FromJSON Filters where
       "and" -> FiltersCompoundFilter <$> parseJSON x
       "or" -> FiltersCompoundFilter <$> parseJSON x
       _ -> pure (UnknownFilters o)) x
+
+data RequestFilters = RequestFiltersComparisonFilter ComparisonFilter
+  | RequestFiltersCompoundFilter RequestCompoundFilter deriving (Eq, Show)
+instance ToJSON RequestFilters where
+  toJSON x = case x of
+    RequestFiltersComparisonFilter y -> toJSON y
+    RequestFiltersCompoundFilter y -> toJSON y
+instance FromJSON RequestFilters where
+  parseJSON x = withObject "RequestFilters" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "eq" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "ne" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "gt" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "gte" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "lt" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "lte" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "in" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "nin" -> RequestFiltersComparisonFilter <$> parseJSON x
+      "and" -> RequestFiltersCompoundFilter <$> parseJSON x
+      "or" -> RequestFiltersCompoundFilter <$> parseJSON x
+      _ -> fail "unrecognized RequestFilters") x
 
 data FunctionShellToolParamEnvironmentValue = FunctionShellToolParamEnvironmentValueContainerAuto ContainerAutoParam
   | FunctionShellToolParamEnvironmentValueLocal LocalEnvironmentParam
@@ -902,6 +973,7 @@ instance ToJSON FunctionToolParam where
 instance FromJSON FunctionToolParam where
   parseJSON = withObject "FunctionToolParam" $ \o -> do
     limits o "name" (Just (1)) (Just (128)) False
+    Constraints.identifierField "_-" o "name"
     literal o "type" "function"
     limits o "allowed_callers" (Just (1)) Nothing False
     FunctionToolParam <$> o .: "name"
@@ -1342,6 +1414,8 @@ instance ToJSON MCPTool where
 instance FromJSON MCPTool where
   parseJSON = withObject "MCPTool" $ \o -> do
     literal o "type" "mcp"
+    Constraints.uriField o "server_url"
+    Constraints.tunnelField o "tunnel_id"
     limits o "allowed_callers" (Just (1)) Nothing False
     MCPTool <$> o .: "server_label"
       <*> field o "server_url"
@@ -1500,6 +1574,7 @@ instance ToJSON RankingOptions where
     ]
 instance FromJSON RankingOptions where
   parseJSON = withObject "RankingOptions" $ \o -> do
+    limits o "score_threshold" (Just (0)) (Just (1)) False
     RankingOptions <$> field o "ranker"
       <*> field o "score_threshold"
       <*> field o "hybrid_search"
@@ -1536,7 +1611,7 @@ instance FromJSON ReasoningEffortEnum where
     _ -> fail "invalid ReasoningEffortEnum"
 
 data ResponseContextTool = ResponseContextToolFunction FunctionTool
-  | ResponseContextToolFileSearch FileSearchTool
+  | ResponseContextToolFileSearch RequestFileSearchTool
   | ResponseContextToolComputer ComputerTool
   | ResponseContextToolComputerUsePreview ComputerUsePreviewTool
   | ResponseContextToolWebSearchTool WebSearchTool
@@ -1792,6 +1867,23 @@ instance FromJSON TextResponseFormatConfiguration where
       "json_object" -> TextResponseFormatConfigurationJsonObject <$> parseJSON x
       _ -> pure (UnknownTextResponseFormatConfiguration o)) x
 
+data RequestTextResponseFormatConfiguration = RequestTextResponseFormatConfigurationText ResponseFormatText
+  | RequestTextResponseFormatConfigurationJsonSchema TextResponseFormatJsonSchema
+  | RequestTextResponseFormatConfigurationJsonObject ResponseFormatJsonObject deriving (Eq, Show)
+instance ToJSON RequestTextResponseFormatConfiguration where
+  toJSON x = case x of
+    RequestTextResponseFormatConfigurationText y -> toJSON y
+    RequestTextResponseFormatConfigurationJsonSchema y -> toJSON y
+    RequestTextResponseFormatConfigurationJsonObject y -> toJSON y
+instance FromJSON RequestTextResponseFormatConfiguration where
+  parseJSON x = withObject "RequestTextResponseFormatConfiguration" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "text" -> RequestTextResponseFormatConfigurationText <$> parseJSON x
+      "json_schema" -> RequestTextResponseFormatConfigurationJsonSchema <$> parseJSON x
+      "json_object" -> RequestTextResponseFormatConfigurationJsonObject <$> parseJSON x
+      _ -> fail "unrecognized RequestTextResponseFormatConfiguration") x
+
 data TextResponseFormatJsonSchema = TextResponseFormatJsonSchema
   { textResponseFormatJsonSchemaDescription :: Optional Text
   , textResponseFormatJsonSchemaName :: Text
@@ -1810,6 +1902,8 @@ instance ToJSON TextResponseFormatJsonSchema where
 instance FromJSON TextResponseFormatJsonSchema where
   parseJSON = withObject "TextResponseFormatJsonSchema" $ \o -> do
     literal o "type" "json_schema"
+    limits o "name" Nothing (Just (64)) False
+    Constraints.identifierField "_-" o "name"
     TextResponseFormatJsonSchema <$> field o "description"
       <*> o .: "name"
       <*> o .: "schema"
@@ -1883,7 +1977,7 @@ instance FromJSON Tool where
       _ -> pure (UnknownTool o)) x
 
 data RequestTool = RequestToolFunction FunctionTool
-  | RequestToolFileSearch FileSearchTool
+  | RequestToolFileSearch RequestFileSearchTool
   | RequestToolComputer ComputerTool
   | RequestToolComputerUsePreview ComputerUsePreviewTool
   | RequestToolWebSearchTool WebSearchTool

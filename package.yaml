@@ -15,8 +15,13 @@ library:
     - OpenAI.Responses.HTTP
   dependencies:
     - aeson
+    - base64-bytestring
+    - bytestring
+    - http-types
+    - network-uri
     - scientific
     - text
+    - time
 tests:
   openai-responses-api-spec:
     main: Spec.hs

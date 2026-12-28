@@ -592,9 +592,10 @@ instance FromJSON ResponseContentPartBufferAppendEvent where
   parseJSON = withObject "ResponseContentPartBufferAppendEvent" $ \o -> do
     literal o "type" "content_part_buffer.append"
     limits o "buffer_id" (Just (1)) (Just (32)) False
-    validLane o
     limits o "stream_id" (Just (1)) (Just (256)) False
+    Constraints.identifierField "_.-" o "stream_id"
     limits o "data" (Just (1)) Nothing False
+    Constraints.audioChunkField o "data"
     closed o ["type", "buffer_id", "stream_id", "data"]
     ResponseContentPartBufferAppendEvent <$> o .: "buffer_id"
       <*> field o "stream_id"
@@ -644,8 +645,8 @@ instance FromJSON ResponseContentPartBufferCreateEvent where
   parseJSON = withObject "ResponseContentPartBufferCreateEvent" $ \o -> do
     literal o "type" "content_part_buffer.create"
     limits o "buffer_id" (Just (1)) (Just (32)) False
-    validLane o
     limits o "stream_id" (Just (1)) (Just (256)) False
+    Constraints.identifierField "_.-" o "stream_id"
     closed o ["type", "buffer_id", "stream_id", "content"]
     ResponseContentPartBufferCreateEvent <$> o .: "buffer_id"
       <*> field o "stream_id"
@@ -696,8 +697,8 @@ instance FromJSON ResponseContentPartBufferDeleteEvent where
   parseJSON = withObject "ResponseContentPartBufferDeleteEvent" $ \o -> do
     literal o "type" "content_part_buffer.delete"
     limits o "buffer_id" (Just (1)) (Just (32)) False
-    validLane o
     limits o "stream_id" (Just (1)) (Just (256)) False
+    Constraints.identifierField "_.-" o "stream_id"
     closed o ["type", "buffer_id", "stream_id"]
     ResponseContentPartBufferDeleteEvent <$> o .: "buffer_id"
       <*> field o "stream_id"
@@ -2825,7 +2826,7 @@ data ResponsesClientEventResponseCreate = ResponsesClientEventResponseCreate
   , responsesClientEventResponseCreatePreviousResponseId :: Optional (Maybe Text)
   , responsesClientEventResponseCreateModel :: Optional ModelIdsResponses
   , responsesClientEventResponseCreateMaxToolCalls :: Optional (Maybe Integer)
-  , responsesClientEventResponseCreateText :: Optional ResponseTextParam
+  , responsesClientEventResponseCreateText :: Optional RequestResponseTextParam
   , responsesClientEventResponseCreateTools :: Optional RequestToolsArray
   , responsesClientEventResponseCreateToolChoice :: Optional ToolChoiceParam
   , responsesClientEventResponseCreatePrompt :: Optional Prompt
@@ -2889,8 +2890,9 @@ instance FromJSON ResponsesClientEventResponseCreate where
     Constraints.lineage o
     forbid o ["stream", "background", "background_options", "stream_options"]
     literal o "type" "response.create"
-    validLane o
     limits o "stream_id" (Just (1)) (Just (256)) False
+    Constraints.identifierField "_.-" o "stream_id"
+    Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
     limits o "temperature" (Just (0)) (Just (2)) False
     limits o "top_p" (Just (0)) (Just (1)) False

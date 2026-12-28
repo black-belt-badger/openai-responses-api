@@ -4,14 +4,13 @@
 module OpenAI.Responses.Internal.Wire
   ( Optional(..), Field, required, optional, build, extras, field
   , literal, closed, forbid, check, hasTag, tagOf, audioSource, limits, addLane
-  , boundedText, boundedArray, withoutParts, validLane, terminalStatus
+  , boundedText, boundedArray, withoutParts, terminalStatus
   ) where
 
 import Control.Monad (unless, when)
 import Data.Aeson (FromJSON(parseJSON), Key, Object, ToJSON(toJSON), Value(..), withText, (.:))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Aeson.Types (Parser)
-import Data.Char (isAscii, isAlphaNum)
 import Data.Scientific (Scientific)
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -106,13 +105,6 @@ boundedArray _ _ _ = fail "expected an array"
 addLane :: Optional Text -> Value -> Value
 addLane lane (Object o) = build o [optional "stream_id" lane]
 addLane _ value = value
-
-validLane :: Object -> Parser ()
-validLane o = case KM.lookup "stream_id" o of
-  Just (String lane) -> check (T.all allowed lane) "invalid stream_id"
-  _ -> pure ()
-  where
-    allowed c = isAscii c && (isAlphaNum c || c `elem` ("_.-" :: String))
 
 terminalStatus :: Object -> Text -> Parser ()
 terminalStatus o expected = do

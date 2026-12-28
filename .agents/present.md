@@ -12,10 +12,17 @@ steering accepts text or user messages with an optional message tag. A failed
 steer retains the original input as JSON alongside the typed error. Beta socket
 injection accepts client-owned tool results. A failed injection keeps the raw
 input array alongside the typed error. Outgoing custom tool results, tool
-definitions and tool references use closed unions, including namespace members
-and configuration changes. Request decoders require an MCP endpoint and limit
-token counts to 131,072 input items. Replies preserve unfamiliar tagged
-content, tools, namespace members, tool choices and instruction items, including
+definitions and tool references use closed unions, including recursive file
+filters, namespace members and configuration changes. Replayed calls and text
+formats also use closed request types. Use `replayItem`, `betaReplayItem` or
+`replayFileSearchTool` before reusing returned values. Request decoders require
+an MCP endpoint, validate supplied URIs, tunnel IDs and loaded names, and limit
+token counts to 131,072 input items. `bufferAppend` builds standard base64
+chunks from up to 256 KiB of nonempty audio. Both socket decoders check the
+decoded length and reject URL escapes in appends. Inline audio and video read
+data URLs retain percent escapes after validation. File attributes and metadata
+enforce their respective map limits. Replies preserve unfamiliar tagged content,
+tools, namespace members, tool choices and instruction items, including
 tagged parts inside instruction messages and tool results.
 Requests keep the closed `ToolChoiceParam` union. Record construction still leaves field
 bounds and cross-field checks to callers. OpenAI.Responses.API retains the smaller

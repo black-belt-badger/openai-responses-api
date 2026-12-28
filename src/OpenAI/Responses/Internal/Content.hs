@@ -11,7 +11,9 @@ module OpenAI.Responses.Internal.Content
   , ClickParam(..)
   , mkClickParam
   , ComputerAction(..)
+  , RequestComputerAction(..)
   , ComputerActionList
+  , RequestComputerActionList
   , ComputerCallSafetyCheckParam(..)
   , mkComputerCallSafetyCheckParam
   , ComputerToolCallType(..)
@@ -105,6 +107,7 @@ import Data.Aeson (FromJSON(..), Object, ToJSON(..), Value(..), withObject, with
 import Data.Scientific (Scientific)
 import Data.Text (Text)
 import OpenAI.Responses.Internal.Wire
+import qualified OpenAI.Responses.Internal.Constraints as Constraints
 import OpenAI.Responses.Internal.Tools
 
 data Annotation = AnnotationFileCitation FileCitationBody
@@ -253,7 +256,44 @@ instance FromJSON ComputerAction where
       "wait" -> ComputerActionWait <$> parseJSON x
       _ -> pure (UnknownComputerAction o)) x
 
+data RequestComputerAction = RequestComputerActionClick ClickParam
+  | RequestComputerActionDoubleClick DoubleClickAction
+  | RequestComputerActionDrag DragParam
+  | RequestComputerActionKeypress KeyPressAction
+  | RequestComputerActionMove MoveParam
+  | RequestComputerActionScreenshot ScreenshotParam
+  | RequestComputerActionScroll ScrollParam
+  | RequestComputerActionType TypeParam
+  | RequestComputerActionWait WaitParam deriving (Eq, Show)
+instance ToJSON RequestComputerAction where
+  toJSON x = case x of
+    RequestComputerActionClick y -> toJSON y
+    RequestComputerActionDoubleClick y -> toJSON y
+    RequestComputerActionDrag y -> toJSON y
+    RequestComputerActionKeypress y -> toJSON y
+    RequestComputerActionMove y -> toJSON y
+    RequestComputerActionScreenshot y -> toJSON y
+    RequestComputerActionScroll y -> toJSON y
+    RequestComputerActionType y -> toJSON y
+    RequestComputerActionWait y -> toJSON y
+instance FromJSON RequestComputerAction where
+  parseJSON x = withObject "RequestComputerAction" (\o -> do
+    tag <- o .: "type"
+    case (tag :: Text) of
+      "click" -> RequestComputerActionClick <$> parseJSON x
+      "double_click" -> RequestComputerActionDoubleClick <$> parseJSON x
+      "drag" -> RequestComputerActionDrag <$> parseJSON x
+      "keypress" -> RequestComputerActionKeypress <$> parseJSON x
+      "move" -> RequestComputerActionMove <$> parseJSON x
+      "screenshot" -> RequestComputerActionScreenshot <$> parseJSON x
+      "scroll" -> RequestComputerActionScroll <$> parseJSON x
+      "type" -> RequestComputerActionType <$> parseJSON x
+      "wait" -> RequestComputerActionWait <$> parseJSON x
+      _ -> fail "unrecognized RequestComputerAction") x
+
 type ComputerActionList = [ComputerAction]
+
+type RequestComputerActionList = [RequestComputerAction]
 
 data ComputerCallSafetyCheckParam = ComputerCallSafetyCheckParam
   { computerCallSafetyCheckParamId :: Text
@@ -735,6 +775,7 @@ instance ToJSON InputAudioContent where
 instance FromJSON InputAudioContent where
   parseJSON = withObject "InputAudioContent" $ \o -> do
     literal o "type" "input_audio"
+    Constraints.uriField o "audio_url"
     InputAudioContent <$> field o "audio_url"
       <*> field o "file_id"
       <*> field o "format"
@@ -766,6 +807,7 @@ instance ToJSON InputFileContent where
 instance FromJSON InputFileContent where
   parseJSON = withObject "InputFileContent" $ \o -> do
     literal o "type" "input_file"
+    Constraints.uriField o "file_url"
     InputFileContent <$> field o "file_id"
       <*> field o "filename"
       <*> field o "file_data"
@@ -795,6 +837,7 @@ instance ToJSON InputImageContent where
 instance FromJSON InputImageContent where
   parseJSON = withObject "InputImageContent" $ \o -> do
     literal o "type" "input_image"
+    Constraints.uriField o "image_url"
     InputImageContent <$> field o "image_url"
       <*> field o "file_id"
       <*> o .: "detail"
@@ -1277,6 +1320,7 @@ instance FromJSON ToolAudioContent where
   parseJSON = withObject "ToolAudioContent" $ \o -> do
     audioSource o
     literal o "type" "input_audio"
+    Constraints.uriField o "audio_url"
     ToolAudioContent <$> field o "audio_url"
       <*> field o "file_id"
       <*> field o "format"
@@ -1344,6 +1388,7 @@ instance ToJSON UrlCitationBody where
 instance FromJSON UrlCitationBody where
   parseJSON = withObject "UrlCitationBody" $ \o -> do
     literal o "type" "url_citation"
+    Constraints.uriField o "url"
     UrlCitationBody <$> o .: "url"
       <*> o .: "start_index"
       <*> o .: "end_index"
