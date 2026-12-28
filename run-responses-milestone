@@ -287,10 +287,18 @@ while :; do
     fi
     sourceBranch=$(managed_branch "$run")
     observe "$run"
-    update_attempt "$(jq -c '{terminal:.status.terminalResult}' <<<"$status")"
-    [[ $(jq -r .terminal.status <<<"$last") == succeeded ]] || hold "$stage/$run terminal failed; inspect before retry"
+    if jq -e '.status.terminalResult.status=="failed"' <<<"$status" >/dev/null; then
+      # Only a first native failure can authorize a later --reject-failed.
+      check_source
+      jq -e '.status | .phase=="finished" and .metadata.deliveryReceipt==null and
+        (.terminalResult | .output==null and (.reason|type=="string" and test("\\S")))' <<<"$status" >/dev/null &&
+        jq -e '.terminal==null and .delivery==null and .certification==null and .evidence==null' <<<"$last" >/dev/null ||
+        hold "Inconsistent delivery failure for $run"
+      update_attempt "$(jq -c '{terminal:.status.terminalResult}' <<<"$status")"
+      hold "$stage/$run terminal failed; inspect before retry"
+    fi
     admit_delivery
-    update_attempt "$(jq -n --argjson d "$delivery" --arg ref "$sourceBranch" '{delivery:$d,sourceBranch:$ref}')"
+    record_delivery
     certify
     if ! passed || [[ $pins != "$originalPins" ]]; then
       update_attempt '{"open":false,"disposition":"repair-or-repin"}'

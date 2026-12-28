@@ -25,3 +25,7 @@ Interrupting 1e6b99f after publication but before the ledger recorded evidence e
 Both #77 reviewers found that a 70,000-byte rejection exceeded the Linux argument limit when the launcher passed the terminal and evidence together to jq. The disposable reproduction exited 126 twice with a 142,349-byte attempt. Passing the attempt on stdin and referring to the receipt in the repair task let that same ledger finish all three stages. Larger individual reports also need file input during certification and replay.
 
 After the launcher closed a rejected attempt, removing or replacing its exported receipt left the retry worker without reliable findings. The repair task now includes a jq filter that selects the committed evidence by attempt key and delivery run ID. The exported receipt remains an optional copy for the worker.
+
+The #78 failure review replayed delivery_unconfirmed after a lost certification reply. The launcher overwrote the success terminal while retaining the ready receipt, blocking both restart and explicit rejection. The offline replay now preserves both records and retries the original certification key when the matching status returns.
+
+An offline replay also showed that two missing, empty or numeric part IDs compared equal. The launcher then saved a malformed first failure and blocked the valid success. The shared status reader now checks the part ID's type and content before comparing it with the current part.

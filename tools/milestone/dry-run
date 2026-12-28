@@ -131,6 +131,25 @@ order api,client,demo,api,client,demo
 jq -e '.accepted as $a | [.attempts[]|select(.runId==$a.demo.runId)][0].evidence.pins=={api:$a.api.sha,client:$a.client.sha}' "$FIXTURE/state/ledger.json" >/dev/null
 echo 'PASS stage order, exact pins, checkpoint reuse and upstream invalidation'
 
+# Removing the optional commit URL still yields a valid but different success.
+# Also change just the terminal, leaving the admitted receipt identical.
+reject_delivery_changes() {
+  local rewrite
+  cp "$ledger" "$FIXTURE/before-replay"
+  cp "$FIXTURE/requests" "$FIXTURE/before-requests"
+  cp "$FIXTURE/$run.status" "$FIXTURE/native-delivery"
+  for rewrite in 'del(.status.metadata) | .status.terminalResult={status:"failed",reason:"delivery_unconfirmed"}' \
+    'del(.status.metadata.deliveryReceipt.links.commitUrl,.status.terminalResult.output.links.commitUrl)' \
+    '.status.terminalResult.context={different:true}' 'del(.status.metadata.deliveryReceipt)' \
+    '.status.metadata.deliveryReceipt.links.url="wrong"' '.partId="stale"'; do
+    jq "$rewrite" "$FIXTURE/native-delivery" > "$FIXTURE/$run.status"
+    "$@"
+    cmp "$FIXTURE/before-replay" "$ledger"
+    cmp "$FIXTURE/before-requests" "$FIXTURE/requests"
+  done
+  cp "$FIXTURE/native-delivery" "$FIXTURE/$run.status"
+}
+
 fixture probe
 # Keep the fake native delivery and give the probe a separate private state.
 touch "$FIXTURE/lost-receipt"
@@ -151,6 +170,7 @@ expect_exit 0 "$probe" --check-delivery "${args[@]}" "$state"
 jq -e --slurpfile before "$FIXTURE/legacy/ledger.json" \
   'del(.attempts[0].delivery,.attempts[0].terminal)==$before[0]' "$ledger" >/dev/null
 [[ $(git -C "$state/fetch" rev-parse FETCH_HEAD) == "$sha" ]]
+reject_delivery_changes expect_exit 2 "$probe" --check-delivery "${args[@]}" "$state"
 git init -q -b probe "$FIXTURE/legacy/fetch"
 touch "$FIXTURE/legacy/fetch/keep"
 expect_exit 1 "$probe" --check-delivery "${args[@]}" "$FIXTURE/legacy"
@@ -290,6 +310,8 @@ REAL_MV=$(command -v mv)
 cat > "$root/bin/mv" <<'MV'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ $1 == "$FIXTURE/state/new" && $2 == "$FIXTURE/state/ledger.json" ]] &&
+   jq -e '.attempts[0] | (.terminal==null)!=(.delivery==null)' "$1" >/dev/null; then exit 79; fi
 if [[ $1 == "$FIXTURE/state/new" && $2 == "$FIXTURE/state/ledger.json" ]] &&
    jq -e '.attempts[0].evidence!=null' "$1" >/dev/null; then
   if [[ ! -e $FIXTURE/allow-record ]] || jq -e '.attempts[0].open==false' "$1" >/dev/null; then exit 78; fi
@@ -471,15 +493,33 @@ invoke 2
 order api
 grep -q suspended "$FIXTURE/stderr"
 rm "$FIXTURE/suspended"
+ledger=$FIXTURE/state/ledger.json
+run=$(jq -er .attempts[0].runId "$ledger")
+cp "$ledger" "$FIXTURE/unverified"
 touch "$FIXTURE/missing-delivery"
 invoke 2
 order api
 grep -q 'missing native PR delivery' "$FIXTURE/stderr"
+cmp "$FIXTURE/unverified" "$ledger"
 rm "$FIXTURE/missing-delivery"
+# Simulate interruption between the old terminal and receipt writes.
+jq '.partId="part-1" | .currentPartId="part-1"' "$FIXTURE/$run.status" > "$FIXTURE/current"
+cp "$FIXTURE/current" "$FIXTURE/$run.status"
+jq --slurpfile status "$FIXTURE/current" '.attempts[0].terminal=$status[0].status.terminalResult' \
+  "$FIXTURE/unverified" > "$ledger"
+reject_delivery_changes invoke 2
+touch "$FIXTURE/lost-cert"
+invoke 75
+jq -e --slurpfile status "$FIXTURE/current" '.attempts[0] | .terminal==$status[0].status.terminalResult and
+  .delivery==.terminal.output and .sourceBranch!=null and .certification.runId==null' "$ledger" >/dev/null
+reject_delivery_changes invoke 2
+base=$(jq -er .attempts[0].base "$ledger")
+[[ $(git -C "$FIXTURE/api" rev-parse HEAD) == "$base" &&
+   $(git --git-dir="$FIXTURE/remotes/api.git" rev-parse refs/heads/1-work) == "$base" ]]
 invoke 0
 order api,client,demo
-jq -se '.[0]==.[1] and .[0].key!=.[0].title' "$FIXTURE/requests" >/dev/null
-echo 'PASS lost submission receipt, zero-exit suspension, missing delivery and reattachment'
+jq -se '.[0]==.[1] and .[0].key!=.[0].title and .[2]==.[3] and .[2].key==.[0].key+"-certify"' "$FIXTURE/requests" >/dev/null
+echo 'PASS legacy delivery and lost certification reply preserve both records and retry the original keys'
 
 fixture interrupt
 touch "$FIXTURE/pause"
@@ -494,22 +534,37 @@ kill -TERM "$pid"
 wait "$pid" && exit 1
 order api
 rm "$FIXTURE/pause"
-run=$(jq -er '.attempts[0].runId' "$FIXTURE/state/ledger.json")
+ledger=$FIXTURE/state/ledger.json
+run=$(jq -er '.attempts[0].runId' "$ledger")
+cp "$ledger" "$FIXTURE/unverified"
 cp "$FIXTURE/$run.status" "$FIXTURE/original-delivery"
-for rewrite in '.runId="other"' '.status.terminalResult.output.extra=true' \
-   '.status.metadata.deliveryReceipt.links.url="wrong"' '.source.revision="wrong"' \
+reject_unverified() {
+  invoke 2
+  cmp "$FIXTURE/unverified" "$ledger"
+  [[ ! -e $FIXTURE/certifications ]]
+}
+# A malformed first failure must not block the valid success on resume.
+jq 'del(.status.metadata) | .status.terminalResult={status:"failed",reason:"delivery_unconfirmed"}' \
+  "$FIXTURE/original-delivery" > "$FIXTURE/failed-delivery"
+for reply in failed-delivery original-delivery; do
+  for rewrite in '.runId="other"' '.source.revision="wrong"' '.partId="stale"' \
+      'del(.partId,.currentPartId)' '(.partId,.currentPartId)=""' '(.partId,.currentPartId)=" "' '(.partId,.currentPartId)=1'; do
+    jq "$rewrite" "$FIXTURE/$reply" > "$FIXTURE/$run.status"
+    reject_unverified
+  done
+done
+for rewrite in '.status.terminalResult.output.extra=true' '.status.metadata.deliveryReceipt.links.url="wrong"' \
+   '.status.terminalResult={status:"failed",reason:"delivery_unconfirmed"}' \
    '.status.metadata.deliveryReceipt.targetBranch="other" | .status.terminalResult.output=.status.metadata.deliveryReceipt'; do
   jq "$rewrite" "$FIXTURE/original-delivery" > "$FIXTURE/$run.status"
-  invoke 2
-  [[ ! -e $FIXTURE/certifications ]]
+  reject_unverified
 done
 cp "$FIXTURE/original-delivery" "$FIXTURE/$run.status"
 git -C "$FIXTURE/api" push -q origin "$(cat "$FIXTURE/api-75.ref"):refs/heads/other"
 for rewrite in '.state="closed"' '.base.ref="release"' '.head.repo.full_name="fork/api"' \
   '.head.ref="other"' '.head.sha="wrong"' '.number=76'; do
   echo "$rewrite" > "$FIXTURE/api-75.edit"
-  invoke 2
-  [[ ! -e $FIXTURE/certifications ]]
+  reject_unverified
 done
 rm "$FIXTURE/api-75.edit"
 touch "$FIXTURE/lost-cert"
@@ -541,7 +596,7 @@ invoke 0
 cmp "$FIXTURE/planted" "$receipt"
 order api,client,demo
 jq -se '.[1]==.[2] and .[1].key==.[0].key+"-certify"' "$FIXTURE/requests" >/dev/null
-echo 'PASS interrupted observation, forged PR and certification receipts, lost certification submission'
+echo 'PASS invalid first delivery identities, forged PR and certification receipts, lost certification submission'
 
 reject() { "$launcher" --reject-failed "$1" "${2:-75}" "${3:-$sha}" "$FIXTURE/config.json" "$FIXTURE/state"; }
 
@@ -590,9 +645,15 @@ jq -e --arg base "$base" '
 echo 'PASS first unconfirmed client PR stays evidence only through rejection and certified retry'
 
 fixture unconfirmed
-touch "$FIXTURE/unconfirmed-api"
-invoke 2
+touch "$FIXTURE/unconfirmed-api" "$FIXTURE/lost-receipt"
+invoke 75
 run=run-$(cat "$FIXTURE/submissions")
+jq '.status.terminalResult.context.report=("x"*200000)' "$FIXTURE/$run.status" > "$FIXTURE/original-failure"
+cp "$FIXTURE/original-failure" "$FIXTURE/$run.status"
+invoke 2
+ledger=$FIXTURE/state/ledger.json
+jq -e --slurpfile failed "$FIXTURE/original-failure" '.attempts[0] |
+  .terminal==$failed[0].status.terminalResult and .delivery==null and .certification==null' "$ledger" >/dev/null
 ref=$(cat "$FIXTURE/api-75.ref")
 sha=$(git -C "$FIXTURE/api" rev-parse "$ref")
 git -C "$FIXTURE/api" merge -q --ff-only "$sha"
@@ -600,13 +661,11 @@ git -C "$FIXTURE/api" push -q origin HEAD
 # A modern attempt cannot bootstrap a preserved PR from unexpected branch drift.
 if reject "$run" 2>/dev/null; then exit 1; fi
 # Reproduce the old open failed ledger on the live, already-synchronized refs.
-ledger=$FIXTURE/state/ledger.json
 jq 'del(.attempts[0].title,.attempts[0].inputHash)' "$ledger" > "$FIXTURE/old"
 cp "$FIXTURE/old" "$ledger"
 invoke 2
 order api
 if reject other 2>/dev/null; then exit 1; fi
-cp "$FIXTURE/$run.status" "$FIXTURE/original-failure"
 jq '.status.terminalResult.status="succeeded"' "$FIXTURE/original-failure" > "$FIXTURE/$run.status"
 if reject "$run" 2>/dev/null; then exit 1; fi
 cp "$FIXTURE/original-failure" "$FIXTURE/$run.status"

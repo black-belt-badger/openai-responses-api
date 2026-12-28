@@ -79,8 +79,10 @@ submit() {
 }
 read_status() {
   status=$(zeroshot status "$1" 9>&-)
-  jq -se --arg id "$1" 'length==1 and (.[0]|.runId==$id and .partId==.currentPartId)' <<<"$status" >/dev/null ||
-    hold "Wrong status receipt for $1"
+  jq -se --arg id "$1" '
+    length==1 and (.[0] | .runId==$id and
+      (.partId | type=="string" and test("\\S")) and .partId==.currentPartId)
+  ' <<<"$status" >/dev/null || hold "Wrong status receipt for $1"
 }
 observe() {
   local phase
@@ -133,10 +135,22 @@ admit_delivery() {
   ' <<<"$status") || hold "$run missing native PR delivery or inconsistent terminal output"
   sha=$(jq -r .headRevision <<<"$delivery")
   prId=$(jq -r .pullRequestId <<<"$delivery")
-  jq -e --argjson d "$delivery" --arg ref "$sourceBranch" '
-    (.delivery==null or .delivery==$d) and (.sourceBranch==null or .sourceBranch==$ref)
-  ' <<<"$last" >/dev/null || hold "Delivery changed for $run"
+  jq -e --slurpfile native /dev/fd/3 --arg ref "$sourceBranch" '
+    .runId==$native[0].runId and (.terminal==null or .terminal==$native[0].status.terminalResult) and
+    (.delivery==null or .delivery==$native[0].status.metadata.deliveryReceipt) and
+    (.sourceBranch==null or .sourceBranch==$ref)
+  ' 3<<<"$status" <<<"$last" >/dev/null || hold "Delivery changed for $run"
   verify_pr "$prId" "$sourceBranch" "$sha" "$attemptBase"
+}
+# After admission, commit the pair together. A legacy launcher could have
+# saved the matching terminal alone. Never rewrite fields already checked.
+record_delivery() {
+  local missing
+  missing=$(jq -c --slurpfile saved /dev/fd/3 --arg ref "$sourceBranch" '
+    .status | {terminal:.terminalResult,delivery:.metadata.deliveryReceipt,sourceBranch:$ref}
+    | with_entries(select($saved[0][.key]==null))
+  ' 3<<<"$last" <<<"$status")
+  if [[ $missing != '{}' ]]; then update_attempt "$missing"; fi
 }
 # Use a private, persistent seed at the fetched commit. The host wrapper makes
 # its own managed worktree from this HEAD. Leave the issue branch untouched.

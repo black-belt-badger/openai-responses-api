@@ -75,7 +75,7 @@ case $1 in
           cp "$REPLAY/status.json" "$FIXTURE/$id.status"
         else
           jq --arg id "$id" --arg v "$verdict" '{
-            runId:$id,status:{phase:"finished",terminalResult:{status:"succeeded",output:{
+            runId:$id,partId:$id,currentPartId:$id,status:{phase:"finished",terminalResult:{status:"succeeded",output:{
               deliveryRunId,stage,headRevision,pinsJson,
               tests:[{name:"dependency-pins",verdict:"pass",report:"locks"},
                      {name:"stack-test",verdict:"pass",report:"tests"}],
@@ -125,7 +125,7 @@ case $1 in
           {headRevision:$sha,repository:$repo,mode:"pr",outcome:"ready",version:"v2",targetBranch:"main",
            pullRequestId:$pr,links:{url:("https://github.com/"+$repo+"/pull/"+$pr),
              commitUrl:("https://github.com/"+$repo+"/commit/"+$sha)}} as $d |
-          {runId:$id,source:{repository:$repo,branch:"main",revision:$base},status:{phase:"finished"}}
+          {runId:$id,partId:$id,currentPartId:$id,source:{repository:$repo,branch:"main",revision:$base},status:{phase:"finished"}}
           | .status += (if $unconfirmed then
               {terminalResult:{status:"failed",reason:"delivery_unconfirmed",context:{incomplete:true}}}
             else {terminalResult:{status:"succeeded",output:$d},metadata:{deliveryReceipt:$d}} end)' > "$FIXTURE/$id.status"
