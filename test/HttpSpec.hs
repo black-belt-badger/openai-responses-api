@@ -139,6 +139,14 @@ spec = do
     R.httpStatus bad `shouldBe` 503
     R.errorBody bad `shouldSatisfy` isLeft
 
+  it "preserves the service error for a missing response" $ do
+    let body = object ["error" .= object
+          ["type" .= String "invalid_request_error", "code" .= Null,
+           "param" .= Null, "message" .= String "Response not found"]]
+        failure = R.httpFailure 404 (Just "req_missing") Nothing body
+    (R.httpStatus failure, R.requestId failure) `shouldBe` (404, Just "req_missing")
+    fmap toJSON (R.errorBody failure) `shouldBe` Right body
+
   it "preserves arbitrary opaque IDs in path segments and JSON" $ property $ \raw ->
     let rid = T.pack raw
         parts = R.requestParts (R.Delete rid)
