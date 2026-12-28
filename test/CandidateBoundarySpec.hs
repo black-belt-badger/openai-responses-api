@@ -276,7 +276,9 @@ spec = do
         removeServer = update "remove" [mcp "catalog" []]
         hosted key = update key [object ["definition" .= object
           ["type" .= String "video_read", "execution" .= String "server"]]]
-        restoreServer = update "add" [object ["reference" .= mcp "catalog" []]]
+        restore label fields = update "add" [object ["reference" .= mcp label fields]]
+        restoreServer = restore "catalog" []
+        restoreMethod name = restore "catalog" ["name" .= String name]
         names = [String "lookup", String "search"]
         exemption = "require_approval" .= object ["never" .= object ["tool_names" .= [String "search"]]]
         request fields changes = sixRoutes ["tools" .= [server fields], "input" .= changes]
@@ -298,6 +300,30 @@ spec = do
                       ["tool_names" .= [String "search"], "read_only" .= True]]]
     checkChanges filtered [removeLookup, hosted "add"] True
     checkChanges filtered [removeSearch, hosted "add"] False
+    let approval always = "require_approval" .= object
+          ["always" .= always, "never" .= object ["tool_names" .= [String "search"]]]
+        explicit = approval (object ["tool_names" .= [String "lookup"]])
+        scoped = ["allowed_tools" .= names, explicit]
+    checkChanges scoped [removeLookup, hosted "add"] True
+    checkChanges scoped [removeSearch, hosted "add"] False
+    checkChanges scoped [removeLookup, hosted "add", restoreServer] False
+    checkChanges [explicit] [removeLookup, hosted "add"] False
+    checkChanges ["allowed_tools" .= names, approval (object ["read_only" .= True])]
+      [removeLookup, hosted "add"] False
+    checkChanges ["allowed_tools" .= [String "search"], explicit] [hosted "add"] True
+    checkChanges [explicit] [removeServer, restoreMethod "search", hosted "add"] True
+    checkChanges [explicit] [removeServer, restoreMethod "lookup", hosted "add"] False
+    checkChanges [explicit] [removeServer, restoreServer, hosted "add"] False
+    checkChanges [explicit] [removeServer, restoreMethod "search", hosted "add", restoreMethod "lookup"] False
+    checkChanges [explicit] [removeServer, restoreMethod "lookup", removeLookup, hosted "add"] True
+    checkChanges [explicit] [removeServer, restore "unknown" ["name" .= String "search"], hosted "add"] False
+    let noApproval = "require_approval" .= String "never"
+        searchOnly = ["allowed_tools" .= [String "search"], noApproval]
+    checkChanges [noApproval] [removeServer, restoreMethod "search", hosted "add"] True
+    checkChanges searchOnly [removeSearch, restoreMethod "search", hosted "add"] True
+    checkChanges searchOnly [removeSearch, restoreServer, hosted "add"] True
+    checkChanges searchOnly [removeSearch, restoreMethod "lookup", hosted "add"] False
+    checkChanges filtered [removeServer, restoreMethod "search", hosted "add"] True
   it "validates returned function audio on HTTP, SSE and WebSockets" $ do
     event <- either fail pure (eitherDecode @Value (completion Null))
     case event of

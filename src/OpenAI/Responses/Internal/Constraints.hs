@@ -204,11 +204,22 @@ increasingFrameTimes media =
     times = [n | Object frame <- arrayField media "frames",
                  Just (Number n) <- [KM.lookup "timestamp_seconds" frame]]
 
+mcpToolNames :: Object -> Maybe [Value]
+mcpToolNames scope = case KM.lookup "tool_names" scope of
+  Just (Array names) -> Just (toList names)
+  _ -> Nothing
+
+mcpAllowedNames :: Object -> Maybe [Value]
+mcpAllowedNames fields = case KM.lookup "allowed_tools" fields of
+  Just (Array names) -> Just (toList names)
+  Just (Object scope) -> mcpToolNames scope
+  _ -> Nothing
+
 requiresHandoff :: Value -> Bool
 requiresHandoff tool@(Object fields) = case tagOf tool of
   Just "mcp" -> case KM.lookup "require_approval" fields of
     Just (String "never") -> False
-    Just (Object filters) -> supplied filters "always" || not (coversAll filters)
+    Just (Object filters) -> overlapsAlways filters || not (coversAll filters)
     _ -> True
   Just "tool_search" -> KM.lookup "execution" fields == Just (String "client")
   Just "shell" -> case KM.lookup "environment" fields >>= tagOf of
@@ -217,17 +228,19 @@ requiresHandoff tool@(Object fields) = case tagOf tool of
     _ -> True
   tag -> tag `elem` map Just ["function", "custom", "namespace", "computer", "computer_use_preview", "apply_patch"]
   where
+    overlapsAlways filters = case KM.lookup "always" filters of
+      Just (Object scope) -> case mcpToolNames scope of
+        Just approved -> maybe (not (null approved)) (any (`elem` approved)) allowedNames
+        Nothing -> True
+      _ -> supplied filters "always"
     coversAll filters = case KM.lookup "never" filters of
       Just (Object scope) ->
-        subset allowedNames (toolNames scope)
+        subset allowedNames (mcpToolNames scope)
           && maybe True (\readOnly -> allowedReadOnly == Just readOnly) (selectorField scope "read_only")
       _ -> False
-    (allowedNames, allowedReadOnly) = case KM.lookup "allowed_tools" fields of
-      Just (Array names) -> (Just (toList names), Nothing)
-      Just (Object scope) -> (toolNames scope, selectorField scope "read_only")
-      _ -> (Nothing, Nothing)
-    toolNames scope = case KM.lookup "tool_names" scope of
-      Just (Array names) -> Just (toList names)
+    allowedNames = mcpAllowedNames fields
+    allowedReadOnly = case KM.lookup "allowed_tools" fields of
+      Just (Object scope) -> selectorField scope "read_only"
       _ -> Nothing
     subset _ Nothing = True
     subset allowed (Just exempt) = maybe False (all (`elem` exempt)) allowed
@@ -251,6 +264,24 @@ removeActiveTool (Object tool) ref@(Object selector)
       remaining -> Just (Object (KM.insert "allowed_tools" (wrap (toJSON remaining)) tool))
 removeActiveTool _ _ = Nothing
 
+resolveToolReference :: [Value] -> Value -> Value
+resolveToolReference known ref = case find (sameTool ref) known of
+  Just tool -> tool
+  Nothing -> fromMaybe ref (resolveMcpMethod ref)
+  where
+    resolveMcpMethod (Object selector) | tagOf ref == Just "mcp" = do
+      name <- selectorField selector "name"
+      Object server <- find (sameTool (Object (KM.delete "name" selector))) known
+      if maybe True (elem name) (mcpAllowedNames server)
+        then
+          let names = toJSON [name]
+              scope = case KM.lookup "allowed_tools" server of
+                Just (Object fields) -> Object (KM.insert "tool_names" names fields)
+                _ -> names
+          in Just (Object (KM.insert "name" name (KM.insert "allowed_tools" scope server)))
+        else Nothing
+    resolveMcpMethod _ = Nothing
+
 -- References can restore a previously disabled definition, including its
 -- execution mode. Keep that information separately from the active tools.
 applyToolUpdate :: [Value] -> [Value] -> Object -> ([Value], [Value])
@@ -261,9 +292,7 @@ applyToolUpdate known active update = (additions ++ filter (not . superseded) kn
     additions = mapMaybe entryTool entries
     entryTool (Object entry) = case KM.lookup "definition" entry of
       Just tool -> Just tool
-      Nothing -> do
-        ref <- KM.lookup "reference" entry
-        pure (fromMaybe ref (find (sameTool ref) known))
+      Nothing -> resolveToolReference known <$> KM.lookup "reference" entry
     entryTool _ = Nothing
     superseded tool = any (sameTool tool) additions
     next | replacing = additions
