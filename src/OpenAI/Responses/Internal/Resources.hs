@@ -406,6 +406,7 @@ instance ToJSON CompactResponseMethodPublicBody where
     ]
 instance FromJSON CompactResponseMethodPublicBody where
   parseJSON = withObject "CompactResponseMethodPublicBody" $ \o -> do
+    Constraints.videoTools False o
     limits o "safety_identifier" Nothing (Just (128)) False
     limits o "prompt_cache_key" Nothing (Just (64)) False
     CompactResponseMethodPublicBody <$> o .: "model"
@@ -656,7 +657,9 @@ instance ToJSON CreateResponse where
 instance FromJSON CreateResponse where
   parseJSON = withObject "CreateResponse" $ \o -> do
     Constraints.lineage o
+    Constraints.videoTools False o
     Constraints.streamingOptions o
+    Constraints.backgroundWindow o
     forbid o ["stream_id"]
     Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
@@ -806,7 +809,9 @@ instance ToJSON CreateResponseProperties where
 instance FromJSON CreateResponseProperties where
   parseJSON = withObject "CreateResponseProperties" $ \o -> do
     Constraints.lineage o
+    Constraints.videoTools False o
     Constraints.streamingOptions o
+    Constraints.backgroundWindow o
     forbid o ["stream_id"]
     Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
@@ -3094,8 +3099,10 @@ instance ToJSON TokenCountsBodyInputValue where
     TokenCountsBodyInputValueText y -> toJSON y
     TokenCountsBodyInputValueItems y -> toJSON y
 instance FromJSON TokenCountsBodyInputValue where
-  parseJSON x = TokenCountsBodyInputValueText <$> boundedText Nothing (Just (10485760)) x
-    <|> TokenCountsBodyInputValueItems <$> boundedArray Nothing (Just (131072)) x
+  parseJSON x = do
+    Constraints.finalCompactionTrigger x
+    TokenCountsBodyInputValueText <$> boundedText Nothing (Just (10485760)) x
+      <|> TokenCountsBodyInputValueItems <$> boundedArray Nothing (Just (131072)) x
 
 data TokenCountsBody = TokenCountsBody
   { tokenCountsBodyModel :: Optional (Maybe Text)
@@ -3132,6 +3139,7 @@ instance ToJSON TokenCountsBody where
 instance FromJSON TokenCountsBody where
   parseJSON = withObject "TokenCountsBody" $ \o -> do
     Constraints.lineage o
+    check (not (hasTag o "tools" ["video_read"])) "video_read does not support token counting"
     limits o "personality" Nothing (Just (64)) False
     TokenCountsBody <$> field o "model"
       <*> field o "access_programs"

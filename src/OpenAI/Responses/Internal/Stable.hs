@@ -2888,6 +2888,7 @@ instance ToJSON ResponsesClientEventResponseCreate where
 instance FromJSON ResponsesClientEventResponseCreate where
   parseJSON = withObject "ResponsesClientEventResponseCreate" $ \o -> do
     Constraints.lineage o
+    Constraints.videoTools False o
     forbid o ["stream", "background", "background_options", "stream_options"]
     literal o "type" "response.create"
     limits o "stream_id" (Just (1)) (Just (256)) False

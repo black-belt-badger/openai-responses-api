@@ -1908,9 +1908,11 @@ instance ToJSON BetaInputParam where
     BetaInputParamItems y -> toJSON y
     BetaInputParamMediaItems y -> toJSON y
 instance FromJSON BetaInputParam where
-  parseJSON x = BetaInputParamText <$> parseJSON x
-    <|> BetaInputParamItems <$> parseJSON x
-    <|> BetaInputParamMediaItems <$> parseJSON x
+  parseJSON x = do
+    Constraints.finalCompactionTrigger x
+    BetaInputParamText <$> parseJSON x
+      <|> BetaInputParamItems <$> parseJSON x
+      <|> BetaInputParamMediaItems <$> parseJSON x
 
 data BetaReplayMessage = BetaReplayMessage
   { betaReplayMessageAgent :: Optional (Maybe BetaAgentTag)
@@ -3424,9 +3426,11 @@ instance ToJSON BetaResponsesWebSocketInput where
     BetaResponsesWebSocketInputItems y -> toJSON y
     BetaResponsesWebSocketInputSocketItems y -> toJSON y
 instance FromJSON BetaResponsesWebSocketInput where
-  parseJSON x = BetaResponsesWebSocketInputText <$> parseJSON x
-    <|> BetaResponsesWebSocketInputItems <$> parseJSON x
-    <|> BetaResponsesWebSocketInputSocketItems <$> parseJSON x
+  parseJSON x = do
+    Constraints.finalCompactionTrigger x
+    BetaResponsesWebSocketInputText <$> parseJSON x
+      <|> BetaResponsesWebSocketInputItems <$> parseJSON x
+      <|> BetaResponsesWebSocketInputSocketItems <$> parseJSON x
 
 data BetaResponsesWebSocketInputItem = BetaResponsesWebSocketInputItemInputItem BetaInputItem
   | BetaResponsesWebSocketInputItemResponsesWebSocketUserMessage BetaResponsesWebSocketUserMessage

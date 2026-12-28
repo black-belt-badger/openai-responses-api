@@ -25,6 +25,47 @@ accepts value = case fromJSON @a value of
 
 spec :: Spec
 spec = do
+  describe "request combinations from the PR 85 reviews" $ do
+    let http body = [accepts @R.CreateResponse body, accepts @R.BetaCreateResponse body]
+        socket fields = let body = object (("type" .= String "response.create") : fields)
+                        in [accepts @R.ResponsesClientEvent body, accepts @R.BetaResponsesClientEvent body]
+        video mode = "tools" .= [object ["type" .= String "video_read", "execution" .= String mode]]
+    it "checks discounted windows on stable and beta HTTP create" $ do
+      let request window fields = object (("background_options" .= object ["completion_window" .= String window]) : fields)
+      forM_ ["2h", "8h"] $ \window -> do
+        let enabled = "background" .= True
+        forM_ [[], ["background" .= False], [enabled, "stream" .= True],
+               [enabled, "stream" .= Null], [enabled, "service_tier" .= String "priority"]] $ \fields ->
+          http (request window fields) `shouldBe` [False, False]
+        forM_ [[enabled], [enabled, "stream" .= False, "service_tier" .= String "default"]] $ \fields ->
+          http (request window fields) `shouldBe` [True, True]
+      http (request "soonest" []) `shouldBe` [True, True]
+    it "requires the compaction trigger to be final on all six create and compact routes" $ do
+      let trigger = object ["type" .= String "compaction_trigger"]
+          message = object ["role" .= String "user", "content" .= String "a"]
+          check items wanted = do
+            let fields = ["input" .= items]
+                compact = object (("model" .= String "fixture") : fields)
+            http (object fields) ++ socket fields ++
+              [accepts @R.CompactResponseMethodPublicBody compact, accepts @R.BetaCompactResponseMethodPublicBody compact]
+              `shouldBe` replicate 6 wanted
+      check [message, trigger] True
+      check [trigger, message] False
+      check [trigger, trigger] False
+    it "rejects either video execution mode in conversations" $
+      forM_ ["client", "server"] $ \mode -> do
+        let fields = [video mode, "conversation" .= String "conv_1"]
+        http (object fields) ++ socket fields `shouldBe` replicate 4 False
+    it "rejects only hosted video reads with beta multi-agent enabled" $ do
+      let check :: Text -> Bool -> Bool -> Expectation
+          check mode enabled wanted = do
+            let fields = [video mode, "multi_agent" .= object ["enabled" .= enabled]]
+            accepts @R.BetaCreateResponse (object fields) `shouldBe` wanted
+            accepts @R.BetaResponsesClientEvent (object (("type" .= String "response.create") : fields)) `shouldBe` wanted
+      check "server" True False
+      check "server" False True
+      check "client" True True
+
   describe "transport error and recovery payloads" $ do
     it "preserves the retry and request metadata on a malformed HTTP error" $ do
       let failure = R.httpFailure 503 (Just "req_fixture") (Just 2) (String "broken body")

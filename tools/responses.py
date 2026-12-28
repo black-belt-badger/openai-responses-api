@@ -427,8 +427,12 @@ class Generator:
         forbidden = []
         if base in ("CreateResponse", "CreateResponseProperties", "TokenCountsBody", "ResponsesClientEventResponseCreate"):
             checks.append("Constraints.lineage o")
+        if base in ("CreateResponse", "CreateResponseProperties", "ResponsesClientEventResponseCreate", "CompactResponseMethodPublicBody"):
+            checks.append("Constraints.videoTools " + ("True" if name.startswith("Beta") else "False") + " o")
+        if base == "TokenCountsBody":
+            checks.append('check (not (hasTag o "tools" ["video_read"])) "video_read does not support token counting"')
         if base in ("CreateResponse", "CreateResponseProperties"):
-            checks.append("Constraints.streamingOptions o")
+            checks.extend(["Constraints.streamingOptions o", "Constraints.backgroundWindow o"])
             forbidden = ["stream_id"]
         elif base == "ResponsesClientEventResponseCreate":
             forbidden = ["stream", "background", "background_options", "stream_options"]
@@ -765,7 +769,11 @@ class Generator:
                 enc.append(f"    Unknown{name} o -> Object o")
                 parser += ["  parseJSON x@(Object o)",
                            f"    | Just tag <- tagOf x, tag `notElem` {known} = pure (Unknown{name} o)"]
-            parser.append("  parseJSON x = " + "\n    <|> ".join(dec))
+            if base in ("InputParam", "ResponsesWebSocketInput", "TokenCountsBodyInputValue"):
+                parser += ["  parseJSON x = do", "    Constraints.finalCompactionTrigger x",
+                           "    " + "\n      <|> ".join(dec)]
+            else:
+                parser.append("  parseJSON x = " + "\n    <|> ".join(dec))
         if base == "InputAudioParam":
             parser = ["  parseJSON x = do", '    withObject "audio source" audioSource x',
                       *["  " + p if i else "    " + p.split(" = ", 1)[1] for i, p in enumerate(parser)]]

@@ -311,6 +311,7 @@ instance ToJSON BetaCompactResponseMethodPublicBody where
     ]
 instance FromJSON BetaCompactResponseMethodPublicBody where
   parseJSON = withObject "BetaCompactResponseMethodPublicBody" $ \o -> do
+    Constraints.videoTools True o
     limits o "safety_identifier" Nothing (Just (128)) False
     limits o "prompt_cache_key" Nothing (Just (64)) False
     BetaCompactResponseMethodPublicBody <$> o .: "model"
@@ -435,7 +436,9 @@ instance ToJSON BetaCreateResponse where
 instance FromJSON BetaCreateResponse where
   parseJSON = withObject "BetaCreateResponse" $ \o -> do
     Constraints.lineage o
+    Constraints.videoTools True o
     Constraints.streamingOptions o
+    Constraints.backgroundWindow o
     forbid o ["stream_id"]
     Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
@@ -588,7 +591,9 @@ instance ToJSON BetaCreateResponseProperties where
 instance FromJSON BetaCreateResponseProperties where
   parseJSON = withObject "BetaCreateResponseProperties" $ \o -> do
     Constraints.lineage o
+    Constraints.videoTools True o
     Constraints.streamingOptions o
+    Constraints.backgroundWindow o
     forbid o ["stream_id"]
     Constraints.metadataField o "metadata"
     limits o "top_logprobs" (Just (0)) (Just (20)) False
@@ -4199,6 +4204,7 @@ instance ToJSON BetaResponsesClientEventResponseCreate where
 instance FromJSON BetaResponsesClientEventResponseCreate where
   parseJSON = withObject "BetaResponsesClientEventResponseCreate" $ \o -> do
     Constraints.lineage o
+    Constraints.videoTools True o
     forbid o ["stream", "background", "background_options", "stream_options"]
     literal o "type" "response.create"
     limits o "stream_id" (Just (1)) (Just (256)) False
@@ -4619,8 +4625,10 @@ instance ToJSON BetaTokenCountsBodyInputValue where
     BetaTokenCountsBodyInputValueText y -> toJSON y
     BetaTokenCountsBodyInputValueItems y -> toJSON y
 instance FromJSON BetaTokenCountsBodyInputValue where
-  parseJSON x = BetaTokenCountsBodyInputValueText <$> boundedText Nothing (Just (10485760)) x
-    <|> BetaTokenCountsBodyInputValueItems <$> boundedArray Nothing (Just (131072)) x
+  parseJSON x = do
+    Constraints.finalCompactionTrigger x
+    BetaTokenCountsBodyInputValueText <$> boundedText Nothing (Just (10485760)) x
+      <|> BetaTokenCountsBodyInputValueItems <$> boundedArray Nothing (Just (131072)) x
 
 data BetaTokenCountsBody = BetaTokenCountsBody
   { betaTokenCountsBodyModel :: Optional (Maybe Text)
@@ -4657,6 +4665,7 @@ instance ToJSON BetaTokenCountsBody where
 instance FromJSON BetaTokenCountsBody where
   parseJSON = withObject "BetaTokenCountsBody" $ \o -> do
     Constraints.lineage o
+    check (not (hasTag o "tools" ["video_read"])) "video_read does not support token counting"
     limits o "personality" Nothing (Just (64)) False
     BetaTokenCountsBody <$> field o "model"
       <*> field o "access_programs"

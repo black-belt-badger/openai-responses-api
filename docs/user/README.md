@@ -38,6 +38,13 @@ characters and video metadata or read diagnostics within 1–2,000 characters.
 Request decoders check these limits. Record constructors accept arbitrary text.
 Use temporary buffer references only in user messages on a socket `response.create`.
 
+For a discounted HTTP completion window (`2h` or `8h`), set `background` to
+true, omit `stream` or set it to false, and use Standard processing.
+Set `service_tier` to `default` to request Standard explicitly. With `auto`
+or an omitted tier, the effective processing tier depends on the project.
+Place a `compaction_trigger` last in the input array. Use `video_read` outside
+Conversations. In beta multi-agent mode, use client execution for video reads.
+
 For the `text` options on create and token counting, start with
 `R.mkRequestResponseTextParam`. Set `R.requestResponseTextParamFormat` to
 `R.Present (R.RequestTextResponseFormatConfigurationJsonObject R.mkResponseFormatJsonObject)`

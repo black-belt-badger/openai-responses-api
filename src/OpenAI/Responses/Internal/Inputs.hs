@@ -1250,9 +1250,11 @@ instance ToJSON InputParam where
     InputParamItems y -> toJSON y
     InputParamMediaItems y -> toJSON y
 instance FromJSON InputParam where
-  parseJSON x = InputParamText <$> parseJSON x
-    <|> InputParamItems <$> parseJSON x
-    <|> InputParamMediaItems <$> parseJSON x
+  parseJSON x = do
+    Constraints.finalCompactionTrigger x
+    InputParamText <$> parseJSON x
+      <|> InputParamItems <$> parseJSON x
+      <|> InputParamMediaItems <$> parseJSON x
 
 data InputTextContentParam = InputTextContentParam
   { inputTextContentParamText :: Text
@@ -2123,9 +2125,11 @@ instance ToJSON ResponsesWebSocketInput where
     ResponsesWebSocketInputItems y -> toJSON y
     ResponsesWebSocketInputSocketItems y -> toJSON y
 instance FromJSON ResponsesWebSocketInput where
-  parseJSON x = ResponsesWebSocketInputText <$> parseJSON x
-    <|> ResponsesWebSocketInputItems <$> parseJSON x
-    <|> ResponsesWebSocketInputSocketItems <$> parseJSON x
+  parseJSON x = do
+    Constraints.finalCompactionTrigger x
+    ResponsesWebSocketInputText <$> parseJSON x
+      <|> ResponsesWebSocketInputItems <$> parseJSON x
+      <|> ResponsesWebSocketInputSocketItems <$> parseJSON x
 
 data ResponsesWebSocketInputItem = ResponsesWebSocketInputItemInputItem InputItem
   | ResponsesWebSocketInputItemResponsesWebSocketUserMessage ResponsesWebSocketUserMessage

@@ -3,6 +3,7 @@
 -- | Cross-field rules and request constraints on shared wire types.
 module OpenAI.Responses.Internal.Constraints
   ( lineage, streamingOptions, mcpEndpoint, itemReference, audioFormat
+  , backgroundWindow, finalCompactionTrigger, videoTools
   , identifierField, fileIdField, serverLabelField, tunnelField, utcField, uriField
   , audioChunkField, audioChunkLimit, mapBounds, metadataField, utf8Limit
   , videoSource, videoMetadata, videoOutput, inlineMedia
@@ -124,6 +125,39 @@ streamingOptions :: Object -> Parser ()
 streamingOptions o =
   when (supplied o "stream_options") $
     check (KM.lookup "stream" o == Just (Bool True)) "stream_options requires stream=true"
+
+-- An automatic tier is resolved by the service using the project's settings.
+-- Reject explicit nonstandard tiers; the wire payload cannot reveal that default.
+backgroundWindow :: Object -> Parser ()
+backgroundWindow o = case KM.lookup "background_options" o of
+  Just (Object options)
+    | KM.lookup "completion_window" options `elem` [Just (String "2h"), Just (String "8h")] -> do
+        check (KM.lookup "background" o == Just (Bool True)) "discounted windows require background=true"
+        check (KM.lookup "stream" o `elem` [Nothing, Just (Bool False)]) "discounted windows cannot stream"
+        check (KM.lookup "service_tier" o `elem` [Nothing, Just Null, Just (String "auto"), Just (String "default")])
+          "discounted windows require Standard processing"
+  _ -> pure ()
+
+finalCompactionTrigger :: Value -> Parser ()
+finalCompactionTrigger (Array items) = check (ordered (toList items)) "compaction_trigger must be the final input item"
+  where
+    ordered (item : rest@(_ : _)) = tagOf item /= Just "compaction_trigger" && ordered rest
+    ordered _ = True
+finalCompactionTrigger _ = pure ()
+
+videoTools :: Bool -> Object -> Parser ()
+videoTools beta o = case KM.lookup "tools" o of
+  Just (Array tools) -> mapM_ checkTool tools
+  _ -> pure ()
+  where
+    checkTool tool@(Object fields) | tagOf tool == Just "video_read" = do
+      check (not (supplied o "conversation")) "video_read cannot be used with a conversation"
+      when (beta && KM.lookup "execution" fields == Just (String "server")) $
+        case KM.lookup "multi_agent" o of
+          Just (Object config) -> check (KM.lookup "enabled" config /= Just (Bool True))
+            "hosted video_read cannot use multi-agent mode"
+          _ -> pure ()
+    checkTool _ = pure ()
 
 -- Each endpoint field is optional, but the request must supply one of them.
 mcpEndpoint :: Object -> Parser ()
