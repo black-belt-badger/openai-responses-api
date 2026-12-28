@@ -7,14 +7,16 @@ IFS=$'\n\t'
 here=$(dirname "$(realpath "$0")")
 if [[ ${0##*/} == gh ]]; then
   [[ $1 == api && $2 == --hostname && $3 == github.com ]]
-  if [[ $4 =~ ^repos/fixture/(api|client|demo)/pulls$ ]]; then
-    stage=${BASH_REMATCH[1]}
+  [[ $4 =~ ^repos/([^/]+/[^/]+)/pulls(/([0-9]+))?$ ]]
+  repo=${BASH_REMATCH[1]} number=${BASH_REMATCH[3]}
+  stage=$(jq -er --arg repo "$repo" '.stages | to_entries[] | select(.value.repository==$repo) | .key' "$FIXTURE/config.json")
+  if [[ -z $number ]]; then
     [[ $# == 12 && $5 == --method && $6 == GET && $7 == -f && $8 == state=all &&
-       $9 == -f && ${10} == head=fixture:zeroshot/v2-* && ${11} == -f && ${12} == per_page=1 ]]
+       $9 == -f && ${10} == "head=${repo%/*}:zeroshot/v2-"* && ${11} == -f && ${12} == per_page=1 ]]
     if [[ -e $FIXTURE/pulls-error ]]; then exit 1; fi
     if [[ -e $FIXTURE/pulls-response ]]; then cat "$FIXTURE/pulls-response"; exit; fi
     for file in "$FIXTURE/$stage-"*.ref; do
-      if [[ -f $file && ${10} == "head=fixture:$(cat "$file")" ]]; then
+      if [[ -f $file && ${10} == "head=${repo%/*}:$(cat "$file")" ]]; then
         number=${file%.ref}
         jq -n --argjson number "${number##*-}" '[{number:$number}]'
         exit
@@ -23,13 +25,11 @@ if [[ ${0##*/} == gh ]]; then
     echo '[]'
     exit
   fi
-  [[ $4 =~ ^repos/fixture/(api|client|demo)/pulls/([0-9]+)$ ]]
-  stage=${BASH_REMATCH[1]} number=${BASH_REMATCH[2]}
   ref=$(cat "$FIXTURE/$stage-$number.ref")
   sha=$(git --git-dir="$FIXTURE/remotes/$stage.git" rev-parse "refs/heads/$ref")
   rewrite=.
   if [[ -s $FIXTURE/$stage-$number.edit ]]; then rewrite=$(cat "$FIXTURE/$stage-$number.edit"); fi
-  jq -n --arg repo "fixture/$stage" --arg id "$number" --arg ref "$ref" --arg sha "$sha" '{
+  jq -n --arg repo "$repo" --arg id "$number" --arg ref "$ref" --arg sha "$sha" '{
     number:($id|tonumber),state:"open",merged:false,draft:false,
     html_url:("https://github.com/"+$repo+"/pull/"+$id),
     head:{ref:$ref,sha:$sha,repo:{full_name:$repo}},base:{ref:"main",repo:{full_name:$repo}}}' | jq "$rewrite"
@@ -105,6 +105,8 @@ case $1 in
       stage=${cwd##*/}
       [[ $cwd == "$FIXTURE/$stage" && -d $FIXTURE/remotes/$stage.git && $profile == responses-reviewed-v1 ]]
       if [[ -e $FIXTURE/interrupt-submit ]]; then exit 75; fi
+      pr=$((74+${key##*-}))
+      if [[ -f $FIXTURE/$stage-$pr.id ]]; then id=$(cat "$FIXTURE/$stage-$pr.id"); fi
       if [[ -n ${REPLAY:-} && $stage == api ]]; then id=$(jq -er .deliveryRunId "$REPLAY/input.json"); fi
       if [[ ! -f $FIXTURE/$id.status ]]; then
         pins=$(jq -er '.task|split("\nRequired upstream commits: ")[1]|split("\n")[0]' "$input")
@@ -130,14 +132,14 @@ case $1 in
           sha=$(git -C "$managed" commit-tree 'HEAD^{tree}' -m orphan)
         fi
         git -C "$managed" push -q origin "$sha:refs/heads/$ref"
-        pr=$((74+${key##*-}))
         echo "$ref" > "$FIXTURE/$stage-$pr.ref"
         unconfirmed=false
         if [[ -e $FIXTURE/unconfirmed-$stage ]]; then
           rm "$FIXTURE/unconfirmed-$stage"
           unconfirmed=true
         fi
-        jq -n --arg id "$id" --arg repo "fixture/$stage" --arg sha "$sha" --arg pr "$pr" --arg base "$base" \
+        repo=$(jq -er --arg s "$stage" '.stages[$s].repository' "$FIXTURE/config.json")
+        jq -n --arg id "$id" --arg repo "$repo" --arg sha "$sha" --arg pr "$pr" --arg base "$base" \
           --argjson unconfirmed "$unconfirmed" '
           {headRevision:$sha,repository:$repo,mode:"pr",outcome:"ready",version:"v2",targetBranch:"main",
            pullRequestId:$pr,links:{url:("https://github.com/"+$repo+"/pull/"+$pr),

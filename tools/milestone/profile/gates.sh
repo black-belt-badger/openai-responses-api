@@ -113,16 +113,17 @@ check_source() {
 }
 # The v2 receipt omits the head branch. Check it independently, even when
 # another branch in the same repository points to the exact same object.
-# Only delivery_failed evidence can refer to a closed, unmerged PR.
+# Only failure evidence can refer to a closed, unmerged PR. Delivery and
+# preserved repair destinations always require an open, non-draft PR.
 verify_pr() {
   local id=$1 ref=$2 revision=$3 ancestor=$4 pr
   [[ $id =~ ^[1-9][0-9]*$ && $revision =~ ^[a-f0-9]{40}$ && $ref != main ]] ||
     hold 'Invalid PR identity'
   git check-ref-format --branch "$ref" >/dev/null || hold 'Invalid PR branch'
   pr=$(gh api --hostname github.com "repos/$repository/pulls/$id" 9>&-) || hold "Cannot read PR #$id"
-  jq -se --arg repo "$repository" --arg id "$id" --arg ref "$ref" --arg sha "$revision" --arg failure "${5:-}" '
+  jq -se --arg repo "$repository" --arg id "$id" --arg ref "$ref" --arg sha "$revision" --arg use "${5:-delivery}" '
     length==1 and (.[0] | .number==($id|tonumber) and .merged==false and
-      ((.state=="open" and .draft==false) or ($failure=="delivery_failed" and .state=="closed")) and
+      ((.state=="open" and .draft==false) or ($use=="evidence" and .state=="closed")) and
       .html_url==("https://github.com/"+$repo+"/pull/"+$id) and
       .base.repo.full_name==$repo and .base.ref=="main" and
       .head.repo.full_name==$repo and .head.ref==$ref and .head.sha==$sha)

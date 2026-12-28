@@ -15,7 +15,7 @@ If publication is interrupted, retry with the same arguments. A matching replay 
 
 An older launcher could publish the receipt before saving the evidence in the ledger. On retry, both commands check fresh status against the saved terminal and fill in the missing evidence from the matching receipt. If the file is gone, they reconstruct it using the saved terminal's field order.
 
-A failed run must be finished and carry a nonblank string reason, with no success output or delivery receipt. Both commands check this before recording a failure. The launcher checks again before explicit rejection. A malformed reply leaves the attempt pending and cannot authorize rejection.
+A failed run must be finished and carry a nonblank string reason, with no success output or delivery receipt. Both commands check this before recording a failure. The launcher applies the same checks before explicit rejection, regardless of the reason. A malformed reply leaves the attempt pending and cannot authorize rejection.
 
 An older launcher could save an incomplete terminal, including a failure missing its reason. Retry with the same arguments. For an open attempt or an unfinished probe without a decision or evidence in the ledger or on disk, a fully validated result from the same certification run can replace the malformed terminal in one ledger update. Validated results, including rejections, and well-formed recorded failures remain binding.
 
@@ -110,15 +110,25 @@ campaign=/media/marek/Expansion/ZeroShot/responses-milestones/issue5-yNMgWXaE
   9f07ac8363b06aa560194ce96799b97f0839ccff "$campaign/config.json" "$campaign/state"
 ```
 
-This preserves #75 on `zeroshot/v2-83803d0e1505ea1c092f` and `40-responses-sdk-api` as the API repair destinations. Only the original API attempt for #75, recorded before the launcher stored titles and input hashes, can establish this mapping. The failed attempt stays charged. Its reports are repair input only. Repeating the rejection is harmless.
+This preserves `zeroshot/v2-83803d0e1505ea1c092f` and `40-responses-sdk-api` as the API repair destinations. Only the run above for `black-belt-badger/openai-responses-api#75` can establish this mapping. It was the first API attempt, recorded before the launcher stored titles and input hashes. The failed attempt stays charged. Its reports are repair input only. Repeating the rejection is harmless.
+
+For any other repository or run, even one with PR #75 and the same older ledger format, keep both numbered tips at the recorded base and follow the ordinary recovery steps below.
 
 ## Recover a later failure
 
-For `delivery_unconfirmed` or `delivery_failed` with a published PR, pass `--reject-failed` the **failed delivery run ID, its own managed PR number and its head SHA**. The launcher checks the PR on GitHub and verifies the fetched history, then records it in `failedPR` as evidence only. This also applies to a first client or demo attempt.
+For any failed `responses-reviewed-v1` run, inspect the recorded terminal before choosing the command. This includes `worker_failed`, `change_attempts_exhausted`, `invalid_retry_state`, `review_failed`, `delivery_failed` and runtime failures such as `delivery_unconfirmed`. A failure can occur before PR creation or after an earlier iteration published a PR.
 
-If GitHub shows that the PR was closed without merging, use the same PR number and SHA for `delivery_failed`. The managed branch must still be fetchable at that SHA and descend from the attempt base. Successful deliveries, preserved PRs and `delivery_unconfirmed` still require an open, non-draft PR.
+If the run published a PR, pass `--reject-failed` the **failed run ID, its own managed PR number and its head SHA**. The launcher checks the PR on GitHub and verifies the fetched history, then records it in `failedPR` as evidence only. This also applies to a first attempt.
 
-If `delivery_failed` produced no PR, use the failed delivery run ID with the original configuration and state directory.
+```bash
+./run-responses-milestone --reject-failed "$run" "$pr" "$sha" "$campaign/config.json" "$campaign/state"
+```
+
+An open, non-draft PR or a closed, unmerged PR can serve as failure evidence. The managed branch must still be fetchable at that SHA and descend from the attempt base. Successful deliveries and preserved repair destinations, including the original #75, require an open, non-draft PR.
+
+A merged PR blocks both recovery commands. Merging advances `main` and may already have integrated the failed candidate, so the frozen base and upstream pins need reassessment. Stop and reconcile the new baseline with the coordinator before starting a new campaign. Preserve the old ledger.
+
+If the run produced no PR, use the failed run ID with the original configuration and state directory.
 
 ```bash
 ./run-responses-milestone --reject-failed "$run" --no-pr "$campaign/config.json" "$campaign/state"
@@ -126,7 +136,7 @@ If `delivery_failed` produced no PR, use the failed delivery run ID with the ori
 
 The launcher queries GitHub for the exact managed head in the stage repository across all PR states and targets. Only a successful, empty result permits rejection. An existing PR (even closed), a failed query or an ambiguous response stops recovery. A branch pushed before PR creation failed stays untouched. The ledger records the checked branch in `failedWithoutPR`.
 
-Both paths require a matching recorded and fresh native failure. Leave the clean numbered checkout, its remote branch and any preserved PR at the attempt's starting revision. Rejection closes only that attempt and submits nothing. The original mapping, attempt count, deadline and upstream approvals remain in place. A normal restart requires fresh delivery and independent certification.
+Both paths require fresh native status for the recorded run, repository, `main`, attempt base and exact failure terminal. The current part must match the part recorded with the failure. For older ledgers without a saved part ID, the fresh reply must still identify the current part. Leave the clean numbered checkout, its remote branch and any preserved PR at the attempt's starting revision. Rejection closes only that attempt and submits nothing. Repeating the same rejection leaves the ledger unchanged. The original mapping, attempt count, deadline and upstream approvals remain in place. A normal restart requires remaining budget, fresh delivery and independent certification.
 
 For a terminal certification failure, pass `--reject-failed` the certification ID and the **delivered** PR number and SHA after the launcher has recorded the failure. The no-PR option is unavailable for certification.
 
