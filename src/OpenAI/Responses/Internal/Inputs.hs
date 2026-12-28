@@ -1920,6 +1920,7 @@ instance ToJSON ResponseConfigurationUpdateItemParam where
     ]
 instance FromJSON ResponseConfigurationUpdateItemParam where
   parseJSON = withObject "ResponseConfigurationUpdateItemParam" $ \o -> do
+    Constraints.configurationUpdate o
     literal o "type" "configuration_update"
     ResponseConfigurationUpdateItemParam <$> field o "id"
       <*> field o "reasoning"

@@ -37,6 +37,45 @@ spec = do
         allSix fields = let compact = object (("model" .= String "fixture") : fields)
                         in http (object fields) ++ socket fields ++
                            [accepts @R.CompactResponseMethodPublicBody compact, accepts @R.BetaCompactResponseMethodPublicBody compact]
+        update key entries = object ["type" .= String "configuration_update", "tools" .= object [key .= entries]]
+        definition tool = object ["definition" .= tool]
+        function = object ["type" .= String "function", "name" .= String "lookup",
+                           "strict" .= Null, "parameters" .= object []]
+    it "rejects a client-owned function alongside hosted video across all six routes" $ do
+      let request mode other = ["tools" .= (readTool mode : other), "input" .= [userVideo [reference mode]]]
+      allSix (request "server" []) `shouldBe` replicate 6 True
+      allSix (request "client" [function]) `shouldBe` replicate 6 True
+      allSix (request "server" [function]) `shouldBe` replicate 6 False
+    it "checks hosted video introduced by configuration updates in beta multi-agent mode" $ do
+      let check key mode enabled wanted = do
+            let fields = ["multi_agent" .= object ["enabled" .= Bool enabled],
+                          "input" .= [update key [definition (readTool mode)], userVideo [reference mode]]]
+            accepts @R.BetaCreateResponse (object fields) `shouldBe` wanted
+            accepts @R.BetaResponsesClientEvent (object (("type" .= String "response.create") : fields)) `shouldBe` wanted
+      forM_ ["replace", "add"] $ \key -> do
+        check key "server" True False
+        check key "server" False True
+        check key "client" True True
+    it "tracks replacements and removals before adding a hosted video tool" $ do
+      let removeFunction = update "remove" [object ["type" .= String "function", "name" .= String "lookup"]]
+          hosted key = update key [definition (readTool "server")]
+          actual changes = allSix ["tools" .= [function], "input" .= (changes ++ [userVideo [reference "server"]])]
+      actual [hosted "add"] `shouldBe` replicate 6 False
+      actual [hosted "replace"] `shouldBe` replicate 6 True
+      actual [removeFunction, hosted "add"] `shouldBe` replicate 6 True
+    it "restores the execution mode of a referenced tool after a replacement" $ do
+      let toolSearch mode = object ["type" .= String "tool_search", "execution" .= String mode]
+          restore = object ["reference" .= object ["type" .= String "tool_search"]]
+          changes = [update "replace" [definition (readTool "server")], update "add" [restore]]
+          actual mode = allSix ["tools" .= [toolSearch mode], "input" .= changes]
+      actual "server" `shouldBe` replicate 6 True
+      actual "client" `shouldBe` replicate 6 False
+    it "requires a configuration update to supply reasoning, text or tools" $ do
+      let actual fields = allSix ["input" .= [object (("type" .= String "configuration_update") : fields)]]
+      actual [] `shouldBe` replicate 6 False
+      actual ["id" .= String "update1"] `shouldBe` replicate 6 False
+      actual ["reasoning" .= object ["effort" .= String "low"]] `shouldBe` replicate 6 True
+      actual ["tools" .= object ["replace" .= ([] :: [Value])]] `shouldBe` replicate 6 True
     it "matches every new video reference to the tool execution mode" $
       forM_ [("server", "client"), ("client", "server")] $ \(mode, other) -> do
         let matching = reference mode

@@ -46,7 +46,11 @@ Place a `compaction_trigger` last in the input array. Use `video_read` outside
 Conversations. Supply the tool once and give each new video reference the same
 execution mode as the tool. For background video reads, set `store` to false
 and send history inline, omitting `previous_response_id`. In beta multi-agent
-mode, use client execution for video reads.
+mode, use client execution for video reads. Hosted video reads also require a
+tool set that can run without a client handoff. For example, use client video
+execution when supplying a function that your application runs. These checks
+follow changes to the active tools in input order. Each `configuration_update`
+must supply at least one of `reasoning`, `text`, or `tools`.
 
 For the `text` options on create and token counting, start with
 `R.mkRequestResponseTextParam`. Set `R.requestResponseTextParamFormat` to

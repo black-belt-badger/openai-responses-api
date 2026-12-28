@@ -3,7 +3,7 @@
 -- | Cross-field rules and request constraints on shared wire types.
 module OpenAI.Responses.Internal.Constraints
   ( lineage, streamingOptions, mcpEndpoint, itemReference, audioFormat
-  , backgroundWindow, finalCompactionTrigger, videoTools
+  , backgroundWindow, finalCompactionTrigger, videoTools, configurationUpdate
   , identifierField, fileIdField, serverLabelField, tunnelField, utcField, uriField
   , audioChunkField, audioChunkLimit, mapBounds, metadataField, utf8Limit
   , videoSource, videoMetadata, videoOutput, inlineMedia
@@ -18,8 +18,8 @@ import qualified Data.ByteString as BS
 import qualified Data.ByteString.Base64 as Base64
 import Data.Char (isAscii, isAlpha, isAlphaNum, isHexDigit)
 import Data.Foldable (toList)
-import Data.List (nub)
-import Data.Maybe (isJust)
+import Data.List (find, nub)
+import Data.Maybe (fromMaybe, isJust, mapMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time (UTCTime, defaultTimeLocale, parseTimeM)
@@ -145,35 +145,92 @@ finalCompactionTrigger (Array items) = check (ordered (toList items)) "compactio
     ordered _ = True
 finalCompactionTrigger _ = pure ()
 
-videoTools :: Bool -> Object -> Parser ()
-videoTools beta o = case [fields | tool@(Object fields) <- arrayField o "tools", tagOf tool == Just "video_read"] of
-  [] -> pure ()
-  [tool] -> do
-    let execution = KM.lookup "execution" tool
-    check (all ((== execution) . KM.lookup "execution") references)
-      "video_read and each new video reference must have matching execution"
-    when (KM.lookup "background" o == Just (Bool True)) $ do
-      check (KM.lookup "store" o == Just (Bool False)) "background video_read requires store=false"
-      check (not (supplied o "previous_response_id")) "background video_read requires inline history"
-    check (not (supplied o "conversation")) "video_read cannot be used with a conversation"
-    when (beta && execution == Just (String "server")) $
-      case KM.lookup "multi_agent" o of
-        Just (Object config) -> check (KM.lookup "enabled" config /= Just (Bool True))
-          "hosted video_read cannot use multi-agent mode"
-        _ -> pure ()
-  _ -> fail "video_read can only be supplied once"
+configurationUpdate :: Object -> Parser ()
+configurationUpdate o = check (any (supplied o) ["reasoning", "text", "tools"])
+  "configuration_update requires reasoning, text or tools"
+
+arrayField :: Object -> Key -> [Value]
+arrayField fields key = case KM.lookup key fields of
+  Just (Array values) -> toList values
+  _ -> []
+
+-- Names distinguish client functions, custom tools and namespaces. The
+-- execution-selectable built-ins (shell, tool_search, video_read) are singletons.
+sameTool :: Value -> Value -> Bool
+sameTool (Object a) (Object b) = all (\k -> KM.lookup k a == KM.lookup k b) ["type", "name", "server_label"]
+sameTool _ _ = False
+
+requiresHandoff :: Value -> Bool
+requiresHandoff tool@(Object fields) = case tagOf tool of
+  Just "tool_search" -> KM.lookup "execution" fields == Just (String "client")
+  Just "shell" -> case KM.lookup "environment" fields >>= tagOf of
+    Just "container_auto" -> False
+    Just "container_reference" -> False
+    _ -> True
+  tag -> tag `elem` map Just ["function", "custom", "namespace", "computer", "computer_use_preview", "apply_patch"]
+requiresHandoff _ = False
+
+-- References can restore a previously disabled definition, including its
+-- execution mode. Keep that information separately from the active tools.
+applyToolUpdate :: [Value] -> [Value] -> Object -> ([Value], [Value])
+applyToolUpdate known active update = (additions ++ filter (not . superseded) known, next)
   where
-    arrayField fields key = case KM.lookup key fields of
-      Just (Array values) -> toList values
-      _ -> []
-    -- Inspect user input parts only. Tool results and extension payloads can
-    -- contain similarly shaped JSON that is outside this request constraint.
-    references =
-      [ fields | Object message <- arrayField o "input"
-      , KM.lookup "role" message == Just (String "user")
-      , KM.lookup "type" message `elem` [Nothing, Just (String "message")]
-      , part@(Object fields) <- arrayField message "content"
-      , tagOf part == Just "input_video_reference" ]
+    replacing = KM.member "replace" update
+    entries = arrayField update (if replacing then "replace" else "add")
+    additions = mapMaybe entryTool entries
+    entryTool (Object entry) = case KM.lookup "definition" entry of
+      Just tool -> Just tool
+      Nothing -> do
+        ref <- KM.lookup "reference" entry
+        pure (fromMaybe ref (find (sameTool ref) known))
+    entryTool _ = Nothing
+    superseded tool = any (sameTool tool) additions
+    removed tool = any (sameTool tool) (arrayField update "remove")
+    next | replacing = additions
+         | otherwise = additions ++ filter (\tool -> not (superseded tool || removed tool)) active
+
+videoTools :: Bool -> Object -> Parser ()
+videoTools beta request = validateActive initial >>= walk initial initial (arrayField request "input")
+  where
+    initial = arrayField request "tools"
+    walk _ _ [] _ = pure ()
+    walk known active (item@(Object fields) : rest) mode = case tagOf item of
+      Just "configuration_update" | Just (Object update) <- KM.lookup "tools" fields ->
+        let (known', active') = applyToolUpdate known active update
+        in validateActive active' >>= walk known' active' rest
+      Just "additional_tools" ->
+        let added = arrayField fields "tools"
+            active' = added ++ active
+        in validateActive active' >>= walk (added ++ known) active' rest
+      _ -> do
+        when (supplied fields "content" && KM.lookup "role" fields == Just (String "user")
+              && tagOf item `elem` [Nothing, Just "message"]) $
+          case mode of
+            Just execution -> mapM_ (checkReference execution) (arrayField fields "content")
+            Nothing -> pure ()
+        walk known active rest mode
+    walk known active (_ : rest) mode = walk known active rest mode
+
+    checkReference mode part@(Object fields) | tagOf part == Just "input_video_reference" =
+      check (KM.lookup "execution" fields == Just mode) "video_read and each new video reference must have matching execution"
+    checkReference _ _ = pure ()
+
+    validateActive tools = case [o | t@(Object o) <- tools, tagOf t == Just "video_read"] of
+      [] -> pure Nothing
+      [tool] -> do
+        let execution = KM.lookup "execution" tool
+        when (execution == Just (String "server")) $ do
+          check (not (any requiresHandoff tools)) "hosted video_read cannot use a client-handoff tool"
+          case KM.lookup "multi_agent" request of
+            Just (Object config) | beta -> check (KM.lookup "enabled" config /= Just (Bool True))
+              "hosted video_read cannot use multi-agent mode"
+            _ -> pure ()
+        when (KM.lookup "background" request == Just (Bool True)) $ do
+          check (KM.lookup "store" request == Just (Bool False)) "background video_read requires store=false"
+          check (not (supplied request "previous_response_id")) "background video_read requires inline history"
+        check (not (supplied request "conversation")) "video_read cannot be used with a conversation"
+        pure execution
+      _ -> fail "video_read can only be supplied once"
 
 -- Each endpoint field is optional, but the request must supply one of them.
 mcpEndpoint :: Object -> Parser ()

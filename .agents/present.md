@@ -6,6 +6,8 @@ for stable and beta operations. HTTP create rejects `stream_id` on decode and
 filters it from extensions on encode. WebSocket create keeps it as an optional
 lane. Request decoding also checks discounted background windows, compaction
 trigger placement and video-read compatibility with Conversations and beta multi-agent mode.
+It applies tool changes in input order and checks active hosted video reads for client handoffs.
+A configuration update must supply reasoning, text or tools.
 Request decoders check string and array lengths within unions and distinguish
 replayed assistant output from input media. `ItemMessage` and `BetaItemMessage`
 accept closed replay records. Use `replayMessage` or `betaReplayMessage` to check

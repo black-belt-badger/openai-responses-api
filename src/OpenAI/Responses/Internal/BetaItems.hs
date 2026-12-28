@@ -3273,6 +3273,7 @@ instance ToJSON BetaResponseConfigurationUpdateItemParam where
     ]
 instance FromJSON BetaResponseConfigurationUpdateItemParam where
   parseJSON = withObject "BetaResponseConfigurationUpdateItemParam" $ \o -> do
+    Constraints.configurationUpdate o
     literal o "type" "configuration_update"
     BetaResponseConfigurationUpdateItemParam <$> field o "agent"
       <*> field o "id"
