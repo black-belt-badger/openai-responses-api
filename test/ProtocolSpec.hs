@@ -669,6 +669,15 @@ spec = do
         \\"output_tokens_details\":{\"reasoning_tokens\":1}}}"
       R.compactResourceOutput compact `shouldBe` [R.ItemFieldCompaction (R.mkCompactionBody "cmp" "opaque")]
 
+    it "preserves an already-terminal HTTP response on stable and beta routes" $ do
+      let raw = snapshot "failed" "{\"code\":\"server_error\",\"message\":\"job stopped\"}" "null" mixed
+      expected <- wire @Value raw
+      stable <- wire @R.Response raw
+      beta <- wire @R.BetaResponse raw
+      R.responseStatus stable `shouldBe` R.Present R.ResponseStatusFailed
+      R.betaResponseStatus beta `shouldBe` R.Present R.BetaResponseStatusFailed
+      mapM_ (`shouldBe` expected) [toJSON stable, toJSON beta]
+
     it "retains ordered refusal and text, call IDs and whole unknown objects" $ do
       let fixture = snapshot "completed" "null" "null" mixed
       response <- wire @R.Response fixture
