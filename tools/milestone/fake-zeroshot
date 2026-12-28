@@ -1,9 +1,62 @@
 #!/usr/bin/env bash
-# Test double for the subset of the local ZeroShot CLI used by the coordinator.
+# Offline doubles for the managed wrapper and the GitHub PR endpoint.
 set -euo pipefail
 IFS=$'\n\t'
 : "${FIXTURE:?fixture root required}"
-case "$1" in
+[[ -e $FIXTURE/disposable && $GIT_ALLOW_PROTOCOL == file ]]
+here=$(dirname "$(realpath "$0")")
+if [[ ${0##*/} == gh ]]; then
+  [[ $1 == api && $2 == --hostname && $3 == github.com ]]
+  [[ $4 =~ ^repos/([^/]+/[^/]+)/pulls(/([0-9]+))?$ ]]
+  repo=${BASH_REMATCH[1]} number=${BASH_REMATCH[3]}
+  stage=$(jq -er --arg repo "$repo" '.stages | to_entries[] | select(.value.repository==$repo) | .key' "$FIXTURE/config.json")
+  if [[ -z $number ]]; then
+    [[ $# == 12 && $5 == --method && $6 == GET && $7 == -f && $8 == state=all &&
+       $9 == -f && ${10} == "head=${repo%/*}:zeroshot/v2-"* && ${11} == -f && ${12} == per_page=1 ]]
+    if [[ -e $FIXTURE/pulls-error ]]; then exit 1; fi
+    if [[ -e $FIXTURE/pulls-response ]]; then cat "$FIXTURE/pulls-response"; exit; fi
+    for file in "$FIXTURE/$stage-"*.ref; do
+      if [[ -f $file && ${10} == "head=${repo%/*}:$(cat "$file")" ]]; then
+        number=${file%.ref}
+        jq -n --argjson number "${number##*-}" '[{number:$number}]'
+        exit
+      fi
+    done
+    echo '[]'
+    exit
+  fi
+  ref=$(cat "$FIXTURE/$stage-$number.ref")
+  sha=$(git --git-dir="$FIXTURE/remotes/$stage.git" rev-parse "refs/heads/$ref")
+  rewrite=.
+  if [[ -s $FIXTURE/$stage-$number.edit ]]; then rewrite=$(cat "$FIXTURE/$stage-$number.edit"); fi
+  jq -n --arg repo "$repo" --arg id "$number" --arg ref "$ref" --arg sha "$sha" '{
+    number:($id|tonumber),state:"open",merged:false,draft:false,
+    html_url:("https://github.com/"+$repo+"/pull/"+$id),
+    head:{ref:$ref,sha:$sha,repo:{full_name:$repo}},base:{ref:"main",repo:{full_name:$repo}}}' | jq "$rewrite"
+  exit
+fi
+delivery_graph() {
+  jq -n '{nodes:[
+    {kind:"verifier",name:"deliver",worker:"builtin.git-delivery.pr@2"},
+    {kind:"succeed",output:{fields:{version,mode,outcome,targetBranch,headRevision,links,pullRequestId,repository}},
+     bindings:[{target:["headRevision"],value:{source:"state",path:["headRevision"]}}]}]}'
+}
+case $1 in
+  template)
+    [[ $2 == show && $3 == software-change ]]
+    delivery_graph ;;
+  profile)
+    [[ $2 == show ]]
+    if [[ $3 == responses-certify-v1 ]]; then
+      graph=$(jq -nc -f "$here/profile/build.jq")
+      jq -n --arg exe "$here/profile/required-tests" --argjson graph "$graph" '{graph:$graph,runtime:{nodes:{
+        contract:{kind:"agent"},failure:{kind:"agent"},required_tests:{kind:"script",command:[$exe]}}}}'
+    else
+      rewrite=.
+      if [[ -e $FIXTURE/wrong-binding ]]; then rewrite='.nodes[1].bindings[0].value.path=["wrong"]'; fi
+      delivery_graph | jq "$rewrite" | jq '{runtime:{nodes:{
+        deliver:{kind:"git_delivery"},acceptance:{kind:"agent"},code:{kind:"agent"}}},graph:.}'
+    fi ;;
   run)
     shift
     while (($#)); do
@@ -11,45 +64,100 @@ case "$1" in
         --cwd) cwd=$2; shift 2 ;;
         --submission-key) key=$2; shift 2 ;;
         --input) input=$2; shift 2 ;;
-        --title|--profile) shift 2 ;;
-        --detach) shift ;;
+        --title) title=$2; shift 2 ;;
+        --profile) profile=$2; shift 2 ;;
+        --detach|--worktree) shift ;;
         *) exit 91 ;;
       esac
     done
-    stage=${cwd##*/}
-    # Do not accept a path outside the fixture even if called in error.
-    [[ $cwd == "$FIXTURE/$stage" && -f $FIXTURE/disposable && -d $FIXTURE/remotes/$stage.git ]]
+    [[ $cwd == "$FIXTURE/"* && $input == "$FIXTURE/state/$key.input.json" ]]
     id=run-$key
-    if [[ ! -f $FIXTURE/$id.status ]]; then
-      pins=$(jq -er '.task|split("\nRequired upstream commits: ")[1]|split("\n")[0]' "$input")
-      for upstream in $(jq -r 'keys[]' <<<"$pins"); do
-        expected=$(git --git-dir="$FIXTURE/remotes/$upstream.git" rev-parse refs/heads/1-work)
-        [[ $(jq -r --arg u "$upstream" '.[$u]' <<<"$pins") == "$expected" ]]
-      done
-      echo "$key" >> "$FIXTURE/submissions"
-      jq . <<<"$pins" > "$cwd/pins.json"
-      echo "$key" >> "$cwd/work"
-      git -C "$cwd" add work pins.json
-      git -C "$cwd" commit -qm "$key"
-      git -C "$cwd" push -q origin HEAD
-      sha=$(git -C "$cwd" rev-parse HEAD)
-      verdict=pass
-      if [[ $stage == api && ( -e $FIXTURE/reject-always || ( -e $FIXTURE/reject-once && $key == *-1 ) ) ]]; then verdict=reject; fi
-      jq -n --arg id "$id" --arg stage "$stage" --arg sha "$sha" --argjson pins "$pins" --arg v "$verdict" '{
-        runId:$id,stage:$stage,sha:$sha,pins:$pins,
-        tests:[{name:"fixture test",verdict:"pass",report:"synthetic check passed"}],
-        reviews:[{role:"contract",reviewer:"fixture-a",verdict:"pass",report:"synthetic contract report"},
-                 {role:"failure",reviewer:"fixture-b",verdict:$v,report:"synthetic failure review"}]
-      }' > "$FIXTURE/state/evidence/$id.json"
-      jq -n --arg id "$id" --arg stage "$stage" --arg sha "$sha" '{
-        runId:$id,status:{phase:"finished",terminalResult:{status:"succeeded"},
-        metadata:{deliveryReceipt:{mode:"pr",outcome:"ready",repository:("fixture/"+$stage),
-        headRevision:$sha,links:{url:("fixture://pr/"+$id)}}}}}' > "$FIXTURE/$id.status"
-      if [[ -f $FIXTURE/lost-receipt ]]; then rm "$FIXTURE/lost-receipt"; exit 75; fi
+    request=$(jq -nc --arg k "$key" --arg cwd "$cwd" --arg t "$title" --arg p "$profile" --slurpfile i "$input" \
+      '{key:$k,title:$t,cwd:$cwd,profile:$p,input:$i[0]}')
+    echo "$request" >> "$FIXTURE/requests"
+    if [[ -e $FIXTURE/$key.request ]]; then
+      [[ $request == "$(cat "$FIXTURE/$key.request")" ]] || exit 92
+    else
+      echo "$request" > "$FIXTURE/$key.request"
+    fi
+    if [[ $profile == responses-certify-v1 ]]; then
+      stage=$(jq -r .stage "$input")
+      [[ $(git -C "$cwd" rev-parse HEAD) == "$(jq -r .headRevision "$input")" ]]
+      if [[ -n ${REPLAY:-} ]]; then id=$(jq -er .runId "$REPLAY/run.json"); fi
+      if [[ ! -e $FIXTURE/$id.status ]]; then
+        echo "$key" >> "$FIXTURE/certifications"
+        verdict=pass
+        if [[ $stage == api && ( -e $FIXTURE/reject-always || ( -e $FIXTURE/reject-once && $key == *-1-certify ) ) ]]; then verdict=reject; fi
+        if [[ -n ${REPLAY:-} ]]; then
+          cp "$REPLAY/status.json" "$FIXTURE/$id.status"
+        else
+          jq --arg id "$id" --arg v "$verdict" '{
+            runId:$id,partId:$id,currentPartId:$id,status:{phase:"finished",terminalResult:{status:"succeeded",output:{
+              deliveryRunId,stage,headRevision,pinsJson,
+              tests:[{name:"dependency-pins",verdict:"pass",report:"locks"},
+                     {name:"stack-test",verdict:"pass",report:"tests"}],
+              contractDecision:"pass",contractReport:"contract report",
+              failureDecision:$v,failureReport:"failure report"}}}}' "$input" > "$FIXTURE/$id.status"
+        fi
+        if [[ -e $FIXTURE/lost-cert ]]; then rm "$FIXTURE/lost-cert"; exit 75; fi
+      fi
+    else
+      stage=${cwd##*/}
+      [[ $cwd == "$FIXTURE/$stage" && -d $FIXTURE/remotes/$stage.git && $profile == responses-reviewed-v1 ]]
+      if [[ -e $FIXTURE/interrupt-submit ]]; then exit 75; fi
+      pr=$((74+${key##*-}))
+      if [[ -f $FIXTURE/$stage-$pr.id ]]; then id=$(cat "$FIXTURE/$stage-$pr.id"); fi
+      if [[ -n ${REPLAY:-} && $stage == api ]]; then id=$(jq -er .deliveryRunId "$REPLAY/input.json"); fi
+      if [[ ! -f $FIXTURE/$id.status ]]; then
+        pins=$(jq -er '.task|split("\nRequired upstream commits: ")[1]|split("\n")[0]' "$input")
+        for upstream in $(jq -r 'keys[]' <<<"$pins"); do
+          expected=$(git --git-dir="$FIXTURE/remotes/$upstream.git" rev-parse refs/heads/1-work)
+          [[ $(jq -r --arg u "$upstream" '.[$u]' <<<"$pins") == "$expected" ]]
+        done
+        echo "$key" >> "$FIXTURE/submissions"
+        if [[ -n ${REPLAY:-} && $stage != api ]]; then exit 78; fi
+        base=$(git -C "$cwd" rev-parse HEAD)
+        hash=$(printf '%s' "$id" | sha256sum)
+        ref=zeroshot/v2-${hash:0:20}
+        managed=$FIXTURE/worktrees/$id
+        git -C "$cwd" worktree add -q -b "$ref" "$managed" HEAD
+        if [[ -z ${REPLAY:-} ]]; then
+          jq . <<<"$pins" > "$managed/pins.json"
+          echo "$key" >> "$managed/work"
+          git -C "$managed" add work pins.json
+          git -C "$managed" commit -qm "$key"
+        fi
+        sha=$(git -C "$managed" rev-parse HEAD)
+        if [[ -e $FIXTURE/unrelated ]]; then
+          sha=$(git -C "$managed" commit-tree 'HEAD^{tree}' -m orphan)
+        fi
+        git -C "$managed" push -q origin "$sha:refs/heads/$ref"
+        echo "$ref" > "$FIXTURE/$stage-$pr.ref"
+        unconfirmed=false
+        if [[ -e $FIXTURE/unconfirmed-$stage ]]; then
+          rm "$FIXTURE/unconfirmed-$stage"
+          unconfirmed=true
+        fi
+        repo=$(jq -er --arg s "$stage" '.stages[$s].repository' "$FIXTURE/config.json")
+        jq -n --arg id "$id" --arg repo "$repo" --arg sha "$sha" --arg pr "$pr" --arg base "$base" \
+          --argjson unconfirmed "$unconfirmed" '
+          {headRevision:$sha,repository:$repo,mode:"pr",outcome:"ready",version:"v2",targetBranch:"main",
+           pullRequestId:$pr,links:{url:("https://github.com/"+$repo+"/pull/"+$pr),
+             commitUrl:("https://github.com/"+$repo+"/commit/"+$sha)}} as $d |
+          {runId:$id,partId:$id,currentPartId:$id,source:{repository:$repo,branch:"main",revision:$base},status:{phase:"finished"}}
+          | .status += (if $unconfirmed then
+              {terminalResult:{status:"failed",reason:"delivery_unconfirmed",context:{incomplete:true}}}
+            else {terminalResult:{status:"succeeded",output:$d},metadata:{deliveryReceipt:$d}} end)' > "$FIXTURE/$id.status"
+        if [[ -f $FIXTURE/lost-receipt ]]; then rm "$FIXTURE/lost-receipt"; exit 75; fi
+      fi
     fi
     jq -n --arg id "$id" '{runId:$id}' ;;
   status)
     status="$FIXTURE/$2.status"
+    if [[ -f $FIXTURE/$2.publish ]]; then
+      delivery=$(jq -er .runId "$FIXTURE/$2.publish")
+      mv "$FIXTURE/$2.publish" "$FIXTURE/state/evidence/$delivery.json"
+    fi
     if [[ -f $FIXTURE/pause ]]; then touch "$FIXTURE/observing"; jq '.status={phase:"running"}' "$status"
     elif [[ -f $FIXTURE/suspended ]]; then jq '.status={phase:"suspended"}' "$status"
     elif [[ -f $FIXTURE/missing-delivery ]]; then jq 'del(.status.metadata.deliveryReceipt)' "$status"

@@ -1,47 +1,52 @@
 #!/usr/bin/env bash
-# Coordinate three local ZeroShot runs. See docs/developer/milestone-launcher.md.
+# Coordinate three local ZeroShot stages. See docs/developer/milestone-launcher.md.
 set -euo pipefail
 IFS=$'\n\t'
 umask 077
-die() { echo "$*" >&2; exit 1; }
-hold() { echo "Incomplete: $*" >&2; exit 2; }
-[[ $# == 2 ]] || die 'Usage: ./run-responses-milestone CONFIG.json STATE-DIRECTORY'
+profiles="$(cd "$(dirname "$0")" && pwd)/tools/milestone/profile"
+source "$profiles/gates.sh"
+reject='' noPR=false
+if [[ ${1:-} == --reject-failed ]]; then
+  reject=${2:-}
+  [[ $reject =~ ^[a-zA-Z0-9_-]+$ ]] || die 'Invalid failed run ID'
+  if [[ $# == 5 && $3 == --no-pr ]]; then
+    noPR=true rejectPr='' rejectSha=''
+    shift 3
+  elif [[ $# == 6 ]]; then
+    rejectPr=$3 rejectSha=$4
+    shift 4
+  fi
+fi
+[[ $# == 2 && $1 != --reject-failed ]] ||
+  die 'Usage: ./run-responses-milestone [--reject-failed RUN_ID (PR_NUMBER SHA | --no-pr)] CONFIG.json STATE-DIRECTORY'
 config=$(realpath "$1")
-mkdir -p "$2"
-state=$(realpath "$2")
-exec 9>"$state/lock"
-flock -n 9 || hold "another coordinator owns $state"
-ledger=$state/ledger.json
-runner=${ZEROSHOT_BIN:-zeroshot}
+lock_state "$2"
 profile=$(jq -er .profile "$config")
-receiptProfile=false
 case $profile in
-  responses-reviewed-v1|local:responses-reviewed-v1|user:responses-reviewed-v1) receiptProfile=true ;;
+  responses-reviewed-v1|local:responses-reviewed-v1|user:responses-reviewed-v1) ;;
+  *) die 'Use the installed responses-reviewed-v1 PR profile' ;;
 esac
-exporter="$(cd "$(dirname "$0")" && pwd)/tools/milestone/profile/export-receipt"
 stages=(api client demo)
-
 jq -e '
   def posint: type=="number" and .>0 and floor==.;
   def string1: type=="string" and length>0;
-  (.profile| string1) and (.task| string1) and (.maxAttempts|posint) and
-  (.maxSeconds|posint) and (.pollSeconds|posint) and
+  (.task|string1) and (.maxAttempts|posint) and (.maxSeconds|posint) and (.pollSeconds|posint) and
   (.stages|keys==["api","client","demo"]) and
   all(.stages[]; (.cwd|startswith("/")) and (.base|test("^[0-9a-f]{40}$")) and
-      (.branch|test("[0-9]")) and (.repository|string1) and (.origin|string1)) and
-  ([.stages[].cwd]|unique|length==3) and ([.stages[].origin]|unique|length==3)
+      (.branch|test("[0-9]") and (startswith("zeroshot/")|not)) and (.repository|string1) and (.origin|string1)) and
+  ([.stages[].cwd]|unique|length==3) and ([.stages[].repository]|unique|length==3)
 ' "$config" >/dev/null || die 'Invalid milestone configuration'
-digest=$(sha256sum "$config" | cut -d' ' -f1)
-now() { date +%s; }
+digest=$(file_hash "$config")
+pollSeconds=$(jq -r .pollSeconds "$config")
 if [[ ! -e $ledger ]]; then
+  [[ -z $reject ]] || die 'Missing original ledger'
   jq -n --arg hash "$digest" --arg id "$(cat /proc/sys/kernel/random/uuid)" \
-    --argjson deadline "$(($(now)+$(jq -r .maxSeconds "$config")))" \
+    --argjson deadline "$(($(date +%s)+$(jq -r .maxSeconds "$config")))" \
     '{configHash:$hash,milestone:$id,deadline:$deadline,attempts:[],accepted:{}}' > "$state/new"
   mv "$state/new" "$ledger"
 fi
 [[ $(jq -r .configHash "$ledger") == "$digest" ]] || die 'Configuration changed; use a new state directory'
-edit() { jq "$@" "$ledger" > "$state/new" && mv "$state/new" "$ledger"; }
-budget() { (( $(now) < $(jq -r .deadline "$ledger") )) || hold 'time budget exhausted'; }
+
 load_stage() {
   local data
   data=$(jq -c --arg s "$1" '.stages[$s]' "$config")
@@ -51,23 +56,235 @@ load_stage() {
   repository=$(jq -r .repository <<<"$data")
   origin=$(jq -r .origin <<<"$data")
   git -C "$cwd" check-ref-format --branch "$branch" >/dev/null
-  [[ $(git -C "$cwd" remote get-url origin) == "$origin" ]] || die "Unexpected origin for $1"
+  check_origin
   [[ $(git -C "$cwd" branch --show-current) == "$branch" ]] || die "Wrong checkout branch for $1"
+  preserved=$(jq -c --arg s "$1" '.preserved[$s]' "$ledger")
 }
 remote_head() {
   local ref
   ref=$(git -C "$cwd" ls-remote --exit-code origin "refs/heads/$branch") || die "Cannot verify $branch on origin"
   echo "${ref%%$'\t'*}"
 }
-# Verify every base before the first submission. Never rewrite a caller's checkout.
+clean_at() {
+  local changes
+  changes=$(git -C "$cwd" status --porcelain)
+  [[ -z $changes && $(git -C "$cwd" branch --show-current) == "$branch" &&
+     $(git -C "$cwd" rev-parse HEAD) == "$1" ]] || hold "Dirty or mismatched $branch checkout"
+}
+check_preserved() {
+  if [[ $preserved != null ]]; then
+    verify_pr "$(jq -r .pullRequestId <<<"$preserved")" "$(jq -r .branch <<<"$preserved")" "$1" \
+      "$(jq -r .sha <<<"$preserved")"
+  fi
+}
+# Recording and explicit rejection admit the same native failures. Older
+# attempts lack a saved part ID but still require a current part in read_status.
+admit_delivery_failure() {
+  check_source
+  validate_failure
+  [[ ! -e $state/evidence/$run.json && ! -L $state/evidence/$run.json ]] &&
+    jq -e --arg ref "$sourceBranch" --slurpfile native /dev/fd/3 '
+      ((has("partId")|not) or .partId==$native[0].partId) and
+      .open==true and .disposition==null and .delivery==null and .certification==null and .evidence==null and
+      .failedPR==null and .failedWithoutPR==null and .repairBase==null and
+      (.sourceBranch==null or .sourceBranch==$ref)' 3<<<"$status" <<<"$last" >/dev/null ||
+    hold "Inconsistent delivery failure for $run"
+}
+# Reject a terminal failure without submitting, publishing or resetting the
+# budget. Only the original unconfirmed delivery needs a preserved repair PR.
+reject_failed() {
+  local repairTip prUse=evidence cert pulls
+  last=$(jq -ec --arg id "$reject" '[.attempts[]|select(.runId==$id or .certification.runId==$id)]|select(length==1)|first' "$ledger") ||
+    hold 'No unique attempt for that run'
+  stage=$(jq -r .stage <<<"$last")
+  run=$(jq -r .runId <<<"$last")
+  attemptBase=$(jq -r .base <<<"$last")
+  sourceBranch=$(managed_branch "$run")
+  load_stage "$stage"
+  if jq -e --arg pr "$rejectPr" --arg sha "$rejectSha" --arg id "$reject" \
+      --argjson noPR "$noPR" --arg ref "$sourceBranch" '
+    .open==false and
+    (if $noPR then .runId==$id and .disposition=="rejected-failed" and .failedWithoutPR.branch==$ref
+     elif .runId==$id then .disposition=="rejected-failed" and
+       ((.failedPR // .repairBase) | .pullRequestId==$pr and .sha==$sha)
+     else .disposition=="rejected-certification-failure" and
+       .delivery.pullRequestId==$pr and .delivery.headRevision==$sha end)
+  ' <<<"$last" >/dev/null; then
+    jq -c --arg id "$reject" 'if .runId==$id then .terminal else .certification.terminal end' <<<"$last" |
+      valid_failure_terminal || hold 'Invalid recorded failure'
+    echo "$reject already rejected"
+    return
+  fi
+  jq -e --arg s "$stage" --arg id "$run" '
+    .accepted[$s]==null and ([.attempts[]|select(.stage==$s)]|last|.runId==$id and .open==true)
+  ' "$ledger" >/dev/null || hold 'Expected the current open attempt'
+  if [[ $reject != "$run" ]]; then
+    [[ $noPR == false ]] || hold 'A failed certification requires its delivered PR'
+    read_status "$reject"
+    validate_failure
+    jq -e --slurpfile last /dev/fd/3 '
+      $last[0].delivery!=null and $last[0].terminal!=null and
+      .status.terminalResult==$last[0].certification.terminal
+    ' 3<<<"$last" <<<"$status" >/dev/null || hold 'Certification failure does not match the recorded terminal'
+    read_status "$run"
+    admit_delivery
+    [[ $prId == "$rejectPr" && $sha == "$rejectSha" ]] || hold 'Wrong delivered candidate'
+    key=$(jq -r .key <<<"$last")
+    cert=$reject
+    require_pending_certification
+    update_attempt '{"open":false,"disposition":"rejected-certification-failure"}'
+    echo "Rejected certification $reject. Restart normally to retry."
+    return
+  fi
+  read_status "$run"
+  admit_delivery_failure
+  jq -e --slurpfile last /dev/fd/3 '.status.terminalResult==$last[0].terminal' \
+    3<<<"$last" <<<"$status" >/dev/null || hold 'Native failure does not match the recorded terminal'
+  # Only this original run had already synchronized the numbered branch
+  # with its failed PR. Other legacy attempts still start at their saved base.
+  repairTip=$attemptBase
+  if [[ $stage == api && $repository == black-belt-badger/openai-responses-api &&
+        $rejectPr == 75 && $run == 01a2b8c6-9411-7323-a5ba-15a1de505a99 && $preserved == null ]] &&
+     jq -e --arg id "$run" '.attempts[0] | .runId==$id and .terminal.reason=="delivery_unconfirmed" and
+       (has("title") or has("inputHash") | not)' "$ledger" >/dev/null; then
+    prUse=preserve
+    repairTip=$rejectSha
+  fi
+  clean_at "$repairTip"
+  [[ $(remote_head) == "$repairTip" ]] || hold 'Repair base differs from issue branch'
+  check_preserved "$repairTip"
+  if "$noPR"; then
+    # A branch push can succeed before PR creation fails. Query the exact
+    # managed head across all states and targets, leaving any branch untouched.
+    pulls=$(gh api --hostname github.com "repos/$repository/pulls" --method GET \
+      -f state=all -f "head=${repository%/*}:$sourceBranch" -f per_page=1 9>&-) ||
+      hold "Cannot check PRs for $sourceBranch"
+    jq -se '.==[[]]' <<<"$pulls" >/dev/null || hold "Expected no PR for $sourceBranch"
+    edit --arg id "$run" --arg ref "$sourceBranch" '
+      (.attempts[]|select(.runId==$id)) += {disposition:"rejected-failed",open:false,failedWithoutPR:{branch:$ref}}'
+    echo "Rejected $run without a PR. $branch remains at $repairTip. Restart normally to retry."
+    return
+  fi
+  verify_pr "$rejectPr" "$sourceBranch" "$rejectSha" "$attemptBase" "$prUse"
+  edit --arg s "$stage" --arg id "$run" --arg pr "$rejectPr" --arg ref "$sourceBranch" --arg sha "$rejectSha" \
+    --arg use "$prUse" '
+    {pullRequestId:$pr,branch:$ref,sha:$sha} as $candidate |
+    (if $use=="preserve" then {repairBase:$candidate} else {failedPR:$candidate} end) as $record |
+    (.attempts[]|select(.runId==$id)) += ({disposition:"rejected-failed",open:false} + $record) |
+    if $use=="preserve" then .preserved[$s]=$candidate else . end'
+  echo "Rejected $run (PR #$rejectPr). $branch remains at $repairTip. Restart normally to retry."
+}
+if [[ -n $reject ]]; then reject_failed; exit 0; fi
+
+start_attempt() {
+  local attempt label
+  attempt=$(jq --arg s "$stage" '[.attempts[]|select(.stage==$s)]|length+1' "$ledger")
+  (( attempt <= $(jq -r .maxAttempts "$config") )) || hold "$stage attempt budget exhausted"
+  clean_at "$head"
+  check_preserved "$head"
+  git -C "$cwd" merge-base --is-ancestor "$base" "$head" || hold "$stage base history changed"
+  case $stage in api) label=API ;; client) label=Client ;; demo) label=Demo ;; esac
+  key="$(jq -r .milestone "$ledger")-$stage-$attempt"
+  title="Haskell Responses SDK #5 — $label, attempt $attempt"
+  # Read the previous attempt on stdin. Its ledger evidence survives receipt loss.
+  jq --slurpfile config "$config" --arg stage "$stage" --argjson pins "$pins" \
+    --arg state "$state" --arg head "$head" --argjson preserve "$preserved" '
+    def repair:
+      if .==null then "" else
+        (.delivery // .failedPR // .repairBase) as $pr |
+        "\nRepair the previous attempt \(.key) starting at \($head)."+
+        (if .failedWithoutPR!=null then "\nDelivery failed at base \(.base) without a PR."
+         else " Reuse its fetched changes where applicable."+
+           "\nThat attempt used base \(.base) and produced candidate \($pr.headRevision // $pr.sha) for PR #\($pr.pullRequestId)." end)+
+        (if .evidence!=null then
+           "\nRead the authoritative test and review reports from \($state)/ledger.json with this jq filter."+
+           "\n.attempts[] | select(.key == \(.key|tojson) and .runId == \(.runId|tojson)) | .evidence"+
+           "\nThe export at \($state)/evidence/\(.runId).json is a copy. Ignore it if missing or different."
+         else "\nRead the recorded failure for \(.runId) in \($state)/ledger.json." end)
+      end;
+    {task:($config[0].task+"\nStage: "+$stage+"\nRequired upstream commits: "+($pins|tojson)+
+      "\nReview evidence directory: "+$state+"/evidence"+repair+
+      "\nDelivery clarification: work only in the managed worktree. Native delivery owns the generated PR to main. The coordinator maps the independently certified SHA to the numbered branch. Never push, merge or edit the campaign ledger."+
+      (if $preserve==null then "" else " Preserve PR #"+$preserve.pullRequestId+" for the coordinator. Repair its defects, including the contract and failure reports in the evidence directory." end))}
+  ' <<<"$last" > "$state/$key.input.json"
+  edit --arg s "$stage" --arg key "$key" --arg base "$head" --argjson pins "$pins" \
+    --arg title "$title" --arg hash "$(file_hash "$state/$key.input.json")" '
+    .attempts += [{stage:$s,key:$key,title:$title,base:$base,pins:$pins,inputHash:$hash,open:true}]'
+  last=$(jq -c '.attempts[-1]' "$ledger")
+}
+
+# Recheck accepted dependencies against live native results on every restart.
+verify_accepted() (
+  local run cert attemptBase sourceBranch originalPins
+  run=$(jq -r .runId <<<"$last")
+  cert=$(jq -r .certification.runId <<<"$last")
+  attemptBase=$(jq -r .base <<<"$last")
+  sourceBranch=$(managed_branch "$run")
+  originalPins=$pins
+  jq -e --arg s "$stage" --arg r "$run" --arg c "$cert" '
+    .accepted[$s] | .runId==$r and .certificationRunId==$c
+  ' "$ledger" >/dev/null || hold "Wrong accepted run for $stage"
+  read_status "$run"
+  admit_delivery
+  [[ $sha == "$accepted" ]] || hold "Changed accepted SHA for $stage"
+  check_preserved "$accepted"
+  read_status "$cert"
+  export_certification
+  passed || hold "No longer approved by $cert"
+)
+
+# Match the pre-push protocol's complete set of updates, including the old
+# object IDs advertised for this connection. Git checks those IDs again when
+# the server commits the atomic transaction.
+push_campaign() {
+  local old=$1 hooks=$profiles/hooks previousHooks dest
+  local destinations=("refs/heads/$branch") refs=() expected=()
+  [[ -x $hooks/pre-push ]] || hold 'Missing campaign pre-push hook'
+  previousHooks=$(git -C "$cwd" rev-parse --path-format=absolute --git-path hooks)
+  if [[ $preserved != null ]]; then destinations+=("refs/heads/$(jq -r .branch <<<"$preserved")"); fi
+  for dest in "${destinations[@]}"; do
+    refs+=("$sha:$dest")
+    expected+=("$sha $sha $dest $old")
+  done
+  RESPONSES_PRE_PUSH=$previousHooks/pre-push RESPONSES_UPDATES=$(printf '%s\n' "${expected[@]}") \
+    git -C "$cwd" -c core.hooksPath="$hooks" push --atomic origin "${refs[@]}" ||
+    hold 'Could not fast-forward campaign branches'
+}
+
+# Publish only after independent approval. Both remote refs move in one
+# ordinary fast-forward push. A crash can leave only the local FF outstanding.
+publish() {
+  local remote localHead upstream
+  for upstream in $(jq -r 'keys[]' <<<"$originalPins"); do
+    load_stage "$upstream"
+    [[ $(remote_head) == "$(jq -r --arg u "$upstream" '.[$u]' <<<"$originalPins")" ]] ||
+      hold "Upstream $upstream changed during certification. Restart to repin."
+  done
+  load_stage "$stage"
+  read_status "$run"
+  admit_delivery
+  remote=$(remote_head)
+  localHead=$(git -C "$cwd" rev-parse HEAD)
+  clean_at "$localHead"
+  [[ $remote == "$attemptBase" || $remote == "$sha" ]] || hold 'Issue branch drifted during review'
+  [[ $localHead == "$attemptBase" || $localHead == "$sha" ]] || hold 'Local issue branch drifted during review'
+  check_preserved "$remote"
+  budget
+  if [[ $remote != "$sha" ]]; then push_campaign "$remote"; fi
+  [[ $(remote_head) == "$sha" ]] || hold 'Cannot confirm issue branch update'
+  check_preserved "$sha"
+  if [[ $localHead != "$sha" ]]; then git -C "$cwd" merge --quiet --ff-only "$sha"; fi
+  clean_at "$sha"
+}
+
+# Verify every untouched checkout before the first submission.
 for s in "${stages[@]}"; do
   load_stage "$s"
-  if [[ $(jq --arg s "$s" '[.attempts[]|select(.stage==$s)]|length' "$ledger") == 0 ]]; then
-    [[ -z $(git -C "$cwd" status --porcelain) && $(git -C "$cwd" rev-parse HEAD) == "$base" && $(remote_head) == "$base" ]] || die "Dirty or mismatched initial base for $s"
+  if jq -e --arg s "$s" 'all(.attempts[]; .stage!=$s)' "$ledger" >/dev/null; then
+    clean_at "$base"
+    [[ $(remote_head) == "$base" ]] || die "Mismatched initial base for $s"
   fi
 done
-# Evidence files are emitted atomically by the trusted profile's review adapter.
-mkdir -p "$state/evidence"
 while :; do
   pins='{}'
   for stage in "${stages[@]}"; do
@@ -80,88 +297,55 @@ while :; do
         delpaths(["api","client","demo"][$i:]|map(["accepted",.]))'
       accepted=''
     fi
+    last=$(jq -c --arg s "$stage" '[.attempts[]|select(.stage==$s)]|last' "$ledger")
     if [[ -n $accepted ]]; then
+      verify_accepted
       pins=$(jq -c --arg s "$stage" --arg sha "$accepted" '.+{($s):$sha}' <<<"$pins")
       continue
     fi
     budget
-    last=$(jq -c --arg s "$stage" '[.attempts[]|select(.stage==$s)]|last' "$ledger")
-    attempt=$(jq --arg s "$stage" '[.attempts[]|select(.stage==$s)]|length' "$ledger")
-    # Finish observing an in-flight run even if an upstream pin changed. Never
-    # launch a competing worker in its checkout. Its result will be superseded.
-    if [[ $(jq -r '.open // false' <<<"$last") != true ]]; then
-      (( attempt < $(jq -r .maxAttempts "$config") )) || hold "$stage attempt budget exhausted"
-      [[ -z $(git -C "$cwd" status --porcelain) && $(git -C "$cwd" rev-parse HEAD) == "$head" ]] || hold "Synchronize clean $stage checkout with origin/$branch"
-      git -C "$cwd" merge-base --is-ancestor "$base" "$head" || hold "$stage base history changed"
-      key="$(jq -r .milestone "$ledger")-$stage-$((attempt+1))"
-      jq -n --arg task "$(jq -r .task "$config")" --arg stage "$stage" --argjson pins "$pins" \
-        --arg path "$state/evidence" --argjson previous "$last" --argjson native "$receiptProfile" \
-        '{task:($task+"\nStage: "+$stage+"\nRequired upstream commits: "+($pins|tojson)+"\nReview evidence directory: "+$path+
-          (if $previous==null then "" else "\nPrevious attempt: "+($previous|tojson) end))} + (if $native then {stage:$stage,pinsJson:($pins|tojson),
-            contractBrief:"Verify upstream wire and public API contracts, compatibility and pin handoff for this stage.",
-            failureBrief:"Exercise adverse inputs and failure recovery specific to this stage; reproduce and report boundary defects."} else {} end)' > "$state/$key.input.json"
-      edit --arg s "$stage" --arg key "$key" --arg base "$head" --argjson pins "$pins" \
-        '.attempts += [{stage:$s,key:$key,base:$base,pins:$pins,open:true}]'
-      last=$(jq -c '.attempts[-1]' "$ledger")
-    fi
+    if [[ $(jq -r '.open // false' <<<"$last") != true ]]; then start_attempt; fi
     key=$(jq -r .key <<<"$last")
-    update_attempt() { edit --arg k "$key" --argjson data "$1" '(.attempts[]|select(.key==$k)) += $data'; }
+    title=$(jq -r '.title // .key' <<<"$last")
+    attemptBase=$(jq -r .base <<<"$last")
+    originalPins=$(jq -c .pins <<<"$last")
     run=$(jq -r '.runId // empty' <<<"$last")
     if [[ -z $run ]]; then
-      receipt=$("$runner" run --cwd "$cwd" --profile "$(jq -r .profile "$config")" \
-        --title "$key" --submission-key "$key" --input "$state/$key.input.json" --detach 9>&-)
-      run=$(jq -er '.runId|strings|select(test("^[a-zA-Z0-9_-]+$"))' <<<"$receipt")
+      check_input
+      clean_at "$attemptBase"
+      [[ $head == "$attemptBase" ]] || hold 'Issue branch changed before submission'
+      check_preserved "$head"
+      check_certifier
+      zeroshot profile show "$profile" 9>&- | check_delivery_profile
+      [[ $(git -C "$cwd" rev-parse --symbolic-full-name '@{upstream}') == refs/remotes/origin/main ]] ||
+        hold "$branch must track origin/main for managed PR delivery"
+      submit "$cwd" "$profile" "$title" "$key"
+      run=$submitted
       update_attempt "$(jq -n --arg id "$run" '{runId:$id}')"
     fi
-    while :; do
-      budget
-      status=$("$runner" status "$run" 9>&-)
-      jq -e --arg r "$run" '.runId==$r' <<<"$status" >/dev/null || hold "Wrong status receipt for $run"
-      phase=$(jq -r .status.phase <<<"$status")
-      case $phase in
-        finished) break ;;
-        running|queued|starting|finalizing) sleep "$(jq -r .pollSeconds "$config")" 9>&- ;;
-        *) hold "$stage/$run is $phase; inspect and resume" ;;
-      esac
-    done
-    terminal=$(jq -c '.status.terminalResult' <<<"$status")
-    update_attempt "$(jq -n --argjson t "$terminal" '{terminal:$t}')"
-    if [[ $(jq -r .status <<<"$terminal") != succeeded ]]; then
-      hold "$stage/$run terminal result: $terminal"
+    if [[ $(jq -r .terminal.status <<<"$last") == failed ]]; then
+      hold "Recorded failure for $run requires explicit rejection"
     fi
-    delivery=$(jq -ec --arg repo "$repository" '.status.metadata.deliveryReceipt |
-      select(.mode=="pr" and .outcome=="ready" and .repository==$repo and
-      (.headRevision|test("^[0-9a-f]{40}$")) and (.links.url|type=="string" and length>0))' <<<"$status") || hold "$run missing native PR delivery"
-    sha=$(jq -r .headRevision <<<"$delivery")
-    update_attempt "$(jq -n --argjson d "$delivery" '{delivery:$d}')"
-    [[ $(remote_head) == "$sha" ]] || hold "$run delivery SHA differs from origin/$branch"
-    # Verify the reviewed object is actually fetchable and extends the attempt base.
-    git -C "$cwd" fetch -q --no-tags origin "refs/heads/$branch"
-    [[ $(git -C "$cwd" rev-parse FETCH_HEAD) == "$sha" ]] || hold "Delivery changed while fetching $run"
-    git -C "$cwd" merge-base --is-ancestor "$(jq -r .base <<<"$last")" "$sha" || hold "Unrelated delivery history for $run"
-    evidence=$state/evidence/$run.json
-    originalPins=$(jq -c .pins <<<"$last")
-    if "$receiptProfile"; then
-      "$exporter" "$state/evidence" "$run" "$stage" "$sha" "$originalPins" <<<"$status" ||
-        hold "Missing or inconsistent native profile results for $run"
+    sourceBranch=$(managed_branch "$run")
+    observe "$run"
+    if jq -e '.status.terminalResult.status=="failed"' <<<"$status" >/dev/null; then
+      # Only a first native failure can authorize a later --reject-failed.
+      admit_delivery_failure
+      jq -e '.terminal==null' <<<"$last" >/dev/null || hold "Inconsistent delivery failure for $run"
+      update_attempt "$(jq -c '{partId,terminal:.status.terminalResult}' <<<"$status")"
+      hold "$stage/$run terminal failed; inspect before retry"
     fi
-    [[ -f $evidence ]] || hold "Missing $evidence"
-    jq -e --arg run "$run" --arg sha "$sha" --arg stage "$stage" --argjson pins "$originalPins" '
-      def outcome: .=="pass" or .=="reject";
-      def present: type=="string" and length>0;
-      .runId==$run and .sha==$sha and .stage==$stage and .pins==$pins and
-      (.tests|type=="array" and length>0 and all(.[]; (.name|present) and (.verdict|outcome) and (.report|present))) and
-      (.reviews|type=="array" and length==2 and (map(.role)|sort)==["contract","failure"] and
-      (map(.reviewer)|unique|length)==2 and all(.[]; (.reviewer|present) and (.report|present) and (.verdict|outcome)))
-    ' "$evidence" >/dev/null || hold "Invalid or stale evidence in $evidence"
-    if ! jq -e 'all(.tests[],.reviews[]; .verdict=="pass")' "$evidence" >/dev/null || [[ $pins != "$originalPins" ]]; then
-      update_attempt "$(jq -c '{evidence:.,open:false,disposition:"repair-or-repin"}' "$evidence")"
+    admit_delivery
+    record_delivery
+    certify
+    if ! passed || [[ $pins != "$originalPins" ]]; then
+      update_attempt '{"open":false,"disposition":"repair-or-repin"}'
       break
     fi
-    edit --arg k "$key" --arg s "$stage" --arg sha "$sha" --arg run "$run" --slurpfile e "$evidence" '
-      (.attempts[]|select(.key==$k)) += {evidence:$e[0],open:false,disposition:"accepted"} |
-      .accepted[$s]={sha:$sha,runId:$run}'
-    # Rescan upstream branches before admitting the next stage.
+    publish
+    edit --arg k "$key" --arg s "$stage" --arg sha "$sha" --arg run "$run" --arg cert "$cert" '
+      (.attempts[]|select(.key==$k)) += {open:false,disposition:"accepted"} |
+      .accepted[$s]={sha:$sha,runId:$run,certificationRunId:$cert}'
     break
   done
   if [[ $stage == demo && -n $accepted ]]; then

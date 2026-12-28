@@ -1,59 +1,33 @@
 #!/usr/bin/env bash
-# Invoke the real launcher with the real terminal evidence. Replace only the
-# already-tested forge delivery and stop on the first downstream submission.
+# Disposable cases only. Replay the certification against local fake delivery.
 set -euo pipefail
 IFS=$'\n\t'
 repo=$1 dir=$2 caseName=$3
 run=$(jq -er .runId "$dir/run.json")
 sha=$(git -C "$dir/api" rev-parse HEAD)
-stages='{}'
-for stage in api client demo; do
-  [[ $stage == api ]] || git clone -q --no-local "$dir/api" "$dir/$stage"
-  git clone -q --bare "$dir/$stage" "$dir/$stage.git"
-  git -C "$dir/$stage" remote remove origin 2>/dev/null || true
-  git -C "$dir/$stage" remote add origin "$dir/$stage.git"
-  stages=$(jq -c --arg stage "$stage" --arg dir "$dir" --arg sha "$sha" '.+{($stage):{
-    repository:("fixture/"+$stage),cwd:($dir+"/"+$stage),origin:($dir+"/"+$stage+".git"),base:$sha,branch:"1-disposable"}}' <<<"$stages")
-done
-jq -n --argjson stages "$stages" '{task:"Replay disposable qualification evidence",profile:"responses-reviewed-v1",
-  maxAttempts:1,maxSeconds:120,pollSeconds:1,stages:$stages}' > "$dir/config.json"
-cat > "$dir/replay" <<'STUB'
-#!/usr/bin/env bash
-set -euo pipefail
-dir=$(dirname "$0")
-case $1 in
-  run)
-    shift
-    while (($#)); do
-      if [[ $1 == --cwd ]]; then stage=${2##*/}; fi
-      shift
-    done
-    echo "$stage" >> "$dir/submissions"
-    [[ $stage == api ]] || exit 78
-    cat "$dir/run.json" ;;
-  status)
-    jq '.status.metadata.deliveryReceipt={
-      mode:"pr",outcome:"ready",repository:"fixture/api",links:{url:"fixture://pr/1"},
-      headRevision:.status.terminalResult.output.headRevision}' "$dir/status.json" ;;
-  *) exit 91 ;;
-esac
-STUB
-chmod +x "$dir/replay"
-rc=0
-ZEROSHOT_BIN="$dir/replay" "$repo/run-responses-milestone" "$dir/config.json" "$dir/state" > "$dir/stdout" 2> "$dir/stderr" || rc=$?
-evidence="$dir/state/evidence/$run.json"
-contract=pass failure=pass tests=pass
+contract=pass failure=pass tests=pass outcome=reject
 case $caseName in
-  pass) [[ $rc == 78 && $(paste -sd, "$dir/submissions") == api,client ]]
-        jq -e --arg sha "$sha" '.accepted.api.sha==$sha' "$dir/state/ledger.json" >/dev/null ;;
-  skipped|contract|failure)
-    [[ $rc == 2 && $(cat "$dir/submissions") == api ]]
-    jq -e '.accepted=={} and .attempts[0].disposition=="repair-or-repin"' "$dir/state/ledger.json" >/dev/null
-    case $caseName in skipped) tests=reject;; contract) contract=reject;; failure) failure=reject;; esac ;;
+  pass|explicit-modules|yaml-alias|yaml-expanded|description|output-summary|output-html|discover-formatter) outcome=pass ;;
+  stack-package-extra|runner-pair|qc-pass|qc-quiet-pass) outcome=pass ;;
+  discover-formatter-failure|focused|skipped|cleanup-pending|empty|dry-run|rerun|selectors|spec-config) tests=reject ;;
+  stack-args|stack-package|stack-package-control|stack-package-same-name|stack-skip|stack-skip-control) tests=reject ;;
+  runner-filter|runner-skip|runner-focused-only|runner-bypass|runner-duplicate) tests=reject ;;
+  runner-transform|runner-transform-control|qc-zero|qc-negative|qc-local-zero|qc-control) tests=reject ;;
+  qc-quiet-zero|qc-quiet-control|qc-args-zero|qc-params-negative) tests=reject ;;
+  contract) contract=reject ;;
+  failure) failure=reject ;;
+  *) exit 1 ;;
 esac
-jq -e --arg c "$contract" --arg f "$failure" --arg t "$tests" '
+"$repo/tools/milestone/dry-run" --replay "$dir" "$outcome"
+if [[ $outcome == pass ]]; then
+  jq -e --arg sha "$sha" '.accepted.api.sha==$sha' "$dir/replay-ledger.json" >/dev/null
+else
+  jq -e '.accepted=={} and .attempts[0].disposition=="repair-or-repin"' "$dir/replay-ledger.json" >/dev/null
+fi
+jq -e --arg run "$run" --arg c "$contract" --arg f "$failure" --arg t "$tests" '
+  .attempts[0].evidence | .certificationRunId==$run and
   ([.reviews[]|select(.role=="contract").verdict]==[$c]) and
   ([.reviews[]|select(.role=="failure").verdict]==[$f]) and
   ([.tests[]|select(.name=="stack-test").verdict]==[$t]) and
-  ([.tests[]|select(.name=="dependency-pins").verdict]==["pass"])' "$evidence" >/dev/null
-printf 'PASS %s: tests=%s contract=%s failure=%s, launcher exit %s\n' "$caseName" "$tests" "$contract" "$failure" "$rc"
+  ([.tests[]|select(.name=="dependency-pins").verdict]==["pass"])' "$dir/replay-ledger.json" >/dev/null
+printf 'PASS disposable %s: tests=%s contract=%s failure=%s\n' "$caseName" "$tests" "$contract" "$failure"
