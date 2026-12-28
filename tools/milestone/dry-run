@@ -301,6 +301,29 @@ cmp "$FIXTURE/evidence" "$receipt"
 [[ $(wc -l < "$FIXTURE/certifications") == 1 ]]
 echo 'PASS pending legacy probe recovers only from a valid reply for the same run without prior evidence'
 
+# A failed placeholder from the old probe has no authority either. An
+# unfinished probe may recover it, but a decision or either receipt binds.
+jq '.attempts[0].certification.terminal={status:"failed",reason:" "}' "$FIXTURE/pending" > "$FIXTURE/bad-failure"
+cp "$FIXTURE/bad-failure" "$ledger"
+expect_exit 2 "$probe" "${args[@]}" "$state"
+cmp "$FIXTURE/bad-failure" "$ledger"
+cmp "$FIXTURE/evidence" "$receipt"
+rm "$receipt"
+for edit in '.qualified=false' '.attempts[0].evidence=$receipt[0]' \
+  '.attempts[0].certification.terminal.reason="missing_evidence"'; do
+  jq --slurpfile receipt "$FIXTURE/evidence" "$edit" "$FIXTURE/bad-failure" > "$FIXTURE/protected"
+  cp "$FIXTURE/protected" "$ledger"
+  expect_exit 2 "$probe" "${args[@]}" "$state"
+  cmp "$FIXTURE/protected" "$ledger"
+  [[ ! -e $receipt ]]
+done
+cp "$FIXTURE/bad-failure" "$ledger"
+expect_exit 0 "$probe" "${args[@]}" "$state"
+cmp "$FIXTURE/qualified" "$ledger"
+cmp "$FIXTURE/evidence" "$receipt"
+[[ $(wc -l < "$FIXTURE/certifications") == 1 ]]
+echo 'PASS only an undecided probe can replace a malformed failure with same-run evidence'
+
 fixture repair
 touch "$FIXTURE/reject-once"
 # Stop before the first result is committed, then after its receipt is
@@ -599,6 +622,7 @@ jq -se '.[1]==.[2] and .[1].key==.[0].key+"-certify"' "$FIXTURE/requests" >/dev/
 echo 'PASS invalid first delivery identities, forged PR and certification receipts, lost certification submission'
 
 reject() { "$launcher" --reject-failed "$1" "${2:-75}" "${3:-$sha}" "$FIXTURE/config.json" "$FIXTURE/state"; }
+reject_no_pr() { "$launcher" --reject-failed "$1" --no-pr "$FIXTURE/config.json" "$FIXTURE/state"; }
 
 # The first managed client PR exists even though neither numbered tip moved.
 fixture unmapped
@@ -699,6 +723,8 @@ if reject "$repair" 2>/dev/null; then exit 1; fi
 for pr in 75 76; do
   echo '.base.ref="release"' > "$FIXTURE/api-$pr.edit"
   if reject "$repair" 76 "$failedSha" 2>/dev/null; then exit 1; fi
+  echo '.state="closed"' > "$FIXTURE/api-$pr.edit"
+  expect_exit 2 reject "$repair" 76 "$failedSha"
   rm "$FIXTURE/api-$pr.edit"
 done
 cmp "$FIXTURE/second-failure" "$ledger"
@@ -799,6 +825,10 @@ invoke 2
 reject_cert() { "$launcher" --reject-failed "$cert" 75 "$sha" "$FIXTURE/config.json" "$FIXTURE/state"; }
 if reject_cert 2>/dev/null; then exit 1; fi
 cp "$FIXTURE/recorded-failure" "$FIXTURE/$cert.status"
+expect_exit 2 reject_no_pr "$cert"
+jq '.status.metadata.deliveryReceipt={}' "$FIXTURE/recorded-failure" > "$FIXTURE/$cert.status"
+expect_exit 2 reject_cert
+cp "$FIXTURE/recorded-failure" "$FIXTURE/$cert.status"
 reject_cert
 reject_cert
 order api
@@ -806,3 +836,179 @@ jq -e '.accepted=={} and (.attempts|length)==1 and
   (.attempts[0]|.open==false and .disposition=="rejected-certification-failure" and
   .terminal.status=="succeeded" and .certification.terminal.status=="failed")' "$FIXTURE/state/ledger.json" >/dev/null
 echo 'PASS failed certification cannot be revived by replacement evidence'
+
+fixture incomplete-certification-failure
+touch "$FIXTURE/lost-cert"
+invoke 75
+cert=run-$(cat "$FIXTURE/certifications")
+ledger=$FIXTURE/state/ledger.json
+run=$(jq -er .attempts[0].runId "$ledger")
+sha=$(jq -er .attempts[0].delivery.headRevision "$ledger")
+cp "$FIXTURE/$cert.status" "$FIXTURE/valid"
+jq '.status.terminalResult={status:"failed"}' "$FIXTURE/valid" > "$FIXTURE/$cert.status"
+invoke 2
+jq -e --arg cert "$cert" '.accepted=={} and (.attempts[0].certification |
+  .runId==$cert and .terminal==null)' "$ledger" >/dev/null
+cp "$ledger" "$FIXTURE/open"
+cp "$FIXTURE/requests" "$FIXTURE/before-requests"
+for terminal in '{"status":"failed"}' '{"status":"failed","reason":"  "}' '{"status":"failed","reason":1}' \
+    '{"status":"failed","reason":"missing_evidence","output":{}}'; do
+  jq --argjson t "$terminal" '.status.terminalResult=$t' "$FIXTURE/valid" > "$FIXTURE/$cert.status"
+  invoke 2
+  cmp "$FIXTURE/open" "$ledger"
+  # Older launchers saved the malformed terminal. Even an identical reply
+  # cannot turn it into a rejection or authorize a different certification.
+  jq --argjson t "$terminal" '.attempts[0].certification.terminal=$t' "$FIXTURE/open" > "$FIXTURE/old"
+  cp "$FIXTURE/old" "$ledger"
+  expect_exit 2 reject "$cert"
+  invoke 2
+  cmp "$FIXTURE/old" "$ledger"
+  cp "$FIXTURE/open" "$ledger"
+done
+jq '.status.terminalResult={status:"failed",reason:"missing_evidence"} | .status.metadata.deliveryReceipt={}' \
+  "$FIXTURE/valid" > "$FIXTURE/$cert.status"
+invoke 2
+cmp "$FIXTURE/open" "$ledger"
+cp "$FIXTURE/old" "$ledger"
+for edit in '.runId="other"' '.partId="stale"' 'del(.status.terminalResult.output.failureReport)'; do
+  jq "$edit" "$FIXTURE/valid" > "$FIXTURE/$cert.status"
+  invoke 2
+  cmp "$FIXTURE/old" "$ledger"
+done
+cmp "$FIXTURE/before-requests" "$FIXTURE/requests"
+[[ ! -e $FIXTURE/state/evidence/$run.json ]]
+cp "$FIXTURE/valid" "$FIXTURE/$cert.status"
+# The old terminal must still be checked if a matching receipt appears
+# during the native read. Only allow replacement with neither copy present.
+"$here/profile/export-receipt" "$FIXTURE" "$run" "$cert" api "$sha" '{}' < "$FIXTURE/valid" >/dev/null
+cp "$FIXTURE/$run.json" "$FIXTURE/$cert.publish"
+invoke 2
+cmp "$FIXTURE/old" "$ledger"
+cmp "$FIXTURE/$run.json" "$FIXTURE/state/evidence/$run.json"
+rm "$FIXTURE/state/evidence/$run.json"
+invoke 0
+order api,client,demo
+jq -e --arg cert "$cert" '.accepted.api.certificationRunId==$cert' "$ledger" >/dev/null
+echo 'PASS malformed failures cannot be recorded or rejected and old placeholders recover on valid replay'
+
+fixture native-delivery-failed
+touch "$FIXTURE/lost-receipt"
+invoke 75
+run=run-$(cat "$FIXTURE/submissions")
+sha=$(jq -er .status.metadata.deliveryReceipt.headRevision "$FIXTURE/$run.status")
+jq 'del(.status.metadata) | .status.terminalResult={status:"failed",reason:"delivery_failed"}' "$FIXTURE/$run.status" > "$FIXTURE/failed"
+cp "$FIXTURE/failed" "$FIXTURE/$run.status"
+invoke 2
+ledger=$FIXTURE/state/ledger.json
+cp "$ledger" "$FIXTURE/open"
+invoke 2
+expect_exit 2 reject_no_pr "$run"
+echo '.head.ref="other"' > "$FIXTURE/api-75.edit"
+expect_exit 2 reject "$run"
+rm "$FIXTURE/api-75.edit"
+cmp "$FIXTURE/open" "$ledger"
+reject "$run" 75 "$sha"
+cp "$ledger" "$FIXTURE/rejected"
+reject "$run" 75 "$sha"
+expect_exit 2 reject_no_pr "$run"
+cmp "$FIXTURE/rejected" "$ledger"
+jq -e --arg sha "$sha" --slurpfile before "$FIXTURE/open" '
+  .attempts[0].failedPR.sha==$sha and .attempts[0].failedPR.pullRequestId=="75" and
+  (del(.attempts[0].failedPR,.attempts[0].disposition)|.attempts[0].open=true)==$before[0]
+' "$ledger" >/dev/null
+[[ ! -e $FIXTURE/certifications ]]
+invoke 0
+order api,api,client,demo
+echo 'PASS published delivery_failed requires its own PR and keeps it as failure evidence only'
+
+# Recreate a pending client failure from before delivery_failed could be
+# rejected. The API approval, client pins and charged attempt must survive.
+fixture pending-client
+touch "$FIXTURE/unconfirmed-client"
+invoke 2
+ledger=$FIXTURE/state/ledger.json
+run=$(jq -er .attempts[1].runId "$ledger")
+base=$(jq -er .attempts[1].base "$ledger")
+ref=$(cat "$FIXTURE/client-75.ref")
+bare=$FIXTURE/remotes/client.git
+sha=$(git --git-dir="$bare" rev-parse "refs/heads/$ref")
+echo '[]' > "$FIXTURE/pulls-response"
+expect_exit 2 reject_no_pr "$run" # delivery_unconfirmed still requires a PR
+rm "$FIXTURE/pulls-response"
+jq '.status.terminalResult.reason="delivery_failed"' "$FIXTURE/$run.status" > "$FIXTURE/native"
+jq --slurpfile reply "$FIXTURE/native" '.attempts[1].terminal=$reply[0].status.terminalResult' \
+  "$ledger" > "$FIXTURE/old"
+cp "$FIXTURE/old" "$ledger"
+cp "$FIXTURE/requests" "$FIXTURE/before-requests"
+cp "$FIXTURE/native" "$FIXTURE/$run.status"
+
+# Closing the failed PR changes neither its identity nor the charged attempt.
+git --git-dir="$bare" for-each-ref > "$FIXTURE/before-refs"
+for edit in '.merged=true' '.base.ref="release"' '.head.repo.full_name="fork/client"' \
+    '.head.ref="other"' '.head.sha="wrong"'; do
+  echo ".state=\"closed\" | $edit" > "$FIXTURE/client-75.edit"
+  expect_exit 2 reject "$run"
+done
+echo '.state="closed"' > "$FIXTURE/client-75.edit"
+expect_exit 2 reject_no_pr "$run"
+cmp "$FIXTURE/old" "$ledger"
+reject "$run"
+cp "$ledger" "$FIXTURE/closed"
+reject "$run"
+cmp "$FIXTURE/closed" "$ledger"
+rm "$FIXTURE/client-75.edit"
+cp "$FIXTURE/old" "$ledger"
+reject "$run"
+cmp "$FIXTURE/closed" "$ledger"
+jq -e --arg ref "$ref" --arg sha "$sha" --slurpfile before "$FIXTURE/old" '
+  . == ($before[0] | .attempts[1] += {open:false,disposition:"rejected-failed",
+    failedPR:{pullRequestId:"75",branch:$ref,sha:$sha}})
+' "$ledger" >/dev/null
+git --git-dir="$bare" for-each-ref | cmp "$FIXTURE/before-refs" -
+[[ $(git -C "$FIXTURE/client" rev-parse HEAD) == "$base" ]]
+cmp "$FIXTURE/before-requests" "$FIXTURE/requests"
+echo 'PASS closed, unmerged delivery_failed PR stays evidence only, preserving refs, approval and budget'
+
+# Replay the same pending ledger without a published PR.
+cp "$FIXTURE/old" "$ledger"
+mv "$FIXTURE/client-75.ref" "$FIXTURE/no-publication"
+for edit in '.partId="stale"' '.source.revision="other"' '.status.terminalResult.context={}' \
+    '.status.terminalResult.output={}' '.status.metadata.deliveryReceipt={}'; do
+  jq "$edit" "$FIXTURE/native" > "$FIXTURE/$run.status"
+  expect_exit 2 reject_no_pr "$run"
+done
+cp "$FIXTURE/native" "$FIXTURE/$run.status"
+touch "$FIXTURE/pulls-error"
+expect_exit 2 reject_no_pr "$run"
+rm "$FIXTURE/pulls-error"
+for reply in '{}' '[] []' '[{"state":"closed"}]'; do
+  echo "$reply" > "$FIXTURE/pulls-response"
+  expect_exit 2 reject_no_pr "$run"
+done
+rm "$FIXTURE/pulls-response"
+git --git-dir="$bare" update-ref refs/heads/1-work "$sha" "$base"
+expect_exit 2 reject_no_pr "$run"
+git --git-dir="$bare" update-ref refs/heads/1-work "$base" "$sha"
+cmp "$FIXTURE/old" "$ledger"
+git --git-dir="$bare" update-ref -d "refs/heads/$ref" "$sha"
+reject_no_pr "$run"
+cp "$ledger" "$FIXTURE/rejected"
+reject_no_pr "$run"
+expect_exit 2 reject "$run"
+cmp "$FIXTURE/rejected" "$ledger"
+cmp "$FIXTURE/before-requests" "$FIXTURE/requests"
+jq -e --arg ref "$ref" --slurpfile before "$FIXTURE/old" '
+  .attempts[1].failedWithoutPR=={branch:$ref} and .attempts[1].open==false and
+  .attempts[1].disposition=="rejected-failed" and
+  (del(.attempts[1].failedWithoutPR,.attempts[1].disposition)|.attempts[1].open=true)==$before[0]
+' "$ledger" >/dev/null
+invoke 0
+order api,client,client,demo
+jq -e --slurpfile before "$FIXTURE/old" '
+  .accepted.api==$before[0].accepted.api and .deadline==$before[0].deadline and
+  .attempts[2].base==.attempts[1].base and .attempts[2].pins==.attempts[1].pins and
+  .accepted.client.runId==.attempts[2].runId and .accepted.client.certificationRunId==.attempts[2].certification.runId
+' "$ledger" >/dev/null
+jq -e --arg run "$run" '.input.task | contains("without a PR") and contains($run) and
+  (contains("null")|not)' "$FIXTURE/$(jq -r .attempts[2].key "$ledger").request" >/dev/null
+echo 'PASS delivery_failed without a PR needs checked absence and a fresh pinned, certified retry'

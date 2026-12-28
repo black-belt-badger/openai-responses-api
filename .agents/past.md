@@ -29,3 +29,7 @@ After the launcher closed a rejected attempt, removing or replacing its exported
 The #78 failure review replayed delivery_unconfirmed after a lost certification reply. The launcher overwrote the success terminal while retaining the ready receipt, blocking both restart and explicit rejection. The offline replay now preserves both records and retries the original certification key when the matching status returns.
 
 An offline replay also showed that two missing, empty or numeric part IDs compared equal. The launcher then saved a malformed first failure and blocked the valid success. The shared status reader now checks the part ID's type and content before comparing it with the current part.
+
+The #79 failure reviewer reproduced two stops at ebbe676. The launcher recorded `delivery_failed` but accepted only `delivery_unconfirmed` for rejection. It also persisted a certification failure missing its reason, blocked the valid replay and allowed rejection on the malformed reply. The repair checks both observations before rejection, recovers invalid pending certification records on validated replay and checks GitHub for a published PR before allowing a no-PR rejection.
+
+Both reviewers then reproduced a `delivery_failed` attempt blocked by a closed, unmerged PR. The absence check found it while the ready PR check excluded it. Replaying the same client failure with the PR open and closed now produces identical rejection records and preserves the API approval, branch tips and budget.

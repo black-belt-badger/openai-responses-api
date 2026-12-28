@@ -5,13 +5,20 @@ IFS=$'\n\t'
 umask 077
 profiles="$(cd "$(dirname "$0")" && pwd)/tools/milestone/profile"
 source "$profiles/gates.sh"
-reject=''
-if [[ ${1:-} == --reject-failed && $# == 6 ]]; then
-  reject=$2 rejectPr=$3 rejectSha=$4
+reject='' noPR=false
+if [[ ${1:-} == --reject-failed ]]; then
+  reject=${2:-}
   [[ $reject =~ ^[a-zA-Z0-9_-]+$ ]] || die 'Invalid failed run ID'
-  shift 4
+  if [[ $# == 5 && $3 == --no-pr ]]; then
+    noPR=true rejectPr='' rejectSha=''
+    shift 3
+  elif [[ $# == 6 ]]; then
+    rejectPr=$3 rejectSha=$4
+    shift 4
+  fi
 fi
-[[ $# == 2 ]] || die 'Usage: ./run-responses-milestone [--reject-failed RUN_ID PR_NUMBER SHA] CONFIG.json STATE-DIRECTORY'
+[[ $# == 2 && $1 != --reject-failed ]] ||
+  die 'Usage: ./run-responses-milestone [--reject-failed RUN_ID (PR_NUMBER SHA | --no-pr)] CONFIG.json STATE-DIRECTORY'
 config=$(realpath "$1")
 lock_state "$2"
 profile=$(jq -er .profile "$config")
@@ -70,10 +77,18 @@ check_preserved() {
       "$(jq -r .sha <<<"$preserved")"
   fi
 }
+require_undelivered() {
+  [[ ! -e $state/evidence/$run.json && ! -L $state/evidence/$run.json ]] &&
+    jq -e --arg ref "$sourceBranch" '
+      .open==true and .disposition==null and .delivery==null and .certification==null and .evidence==null and
+      .failedPR==null and .failedWithoutPR==null and .repairBase==null and
+      (.sourceBranch==null or .sourceBranch==$ref)' <<<"$last" >/dev/null ||
+    hold "Inconsistent delivery failure for $run"
+}
 # Reject a terminal failure without submitting, publishing or resetting the
 # budget. Only the original unconfirmed delivery needs a preserved repair PR.
 reject_failed() {
-  local repairTip legacy=false
+  local repairTip legacy=false cert pulls reason
   last=$(jq -ec --arg id "$reject" '[.attempts[]|select(.runId==$id or .certification.runId==$id)]|select(length==1)|first' "$ledger") ||
     hold 'No unique attempt for that run'
   stage=$(jq -r .stage <<<"$last")
@@ -81,12 +96,17 @@ reject_failed() {
   attemptBase=$(jq -r .base <<<"$last")
   sourceBranch=$(managed_branch "$run")
   load_stage "$stage"
-  if jq -e --arg pr "$rejectPr" --arg sha "$rejectSha" --arg id "$reject" '
-    (.runId==$id and .disposition=="rejected-failed" and
-      ((.failedPR // .repairBase) | .pullRequestId==$pr and .sha==$sha)) or
-    (.certification.runId==$id and .disposition=="rejected-certification-failure" and
-      .delivery.pullRequestId==$pr and .delivery.headRevision==$sha)
+  if jq -e --arg pr "$rejectPr" --arg sha "$rejectSha" --arg id "$reject" \
+      --argjson noPR "$noPR" --arg ref "$sourceBranch" '
+    .open==false and
+    (if $noPR then .runId==$id and .disposition=="rejected-failed" and .failedWithoutPR.branch==$ref
+     elif .runId==$id then .disposition=="rejected-failed" and
+       ((.failedPR // .repairBase) | .pullRequestId==$pr and .sha==$sha)
+     else .disposition=="rejected-certification-failure" and
+       .delivery.pullRequestId==$pr and .delivery.headRevision==$sha end)
   ' <<<"$last" >/dev/null; then
+    jq -c --arg id "$reject" 'if .runId==$id then .terminal else .certification.terminal end' <<<"$last" |
+      valid_failure_terminal || hold 'Invalid recorded failure'
     echo "$reject already rejected"
     return
   fi
@@ -94,31 +114,35 @@ reject_failed() {
     .accepted[$s]==null and ([.attempts[]|select(.stage==$s)]|last|.runId==$id and .open==true)
   ' "$ledger" >/dev/null || hold 'Expected the current open attempt'
   if [[ $reject != "$run" ]]; then
+    [[ $noPR == false ]] || hold 'A failed certification requires its delivered PR'
     read_status "$reject"
+    validate_failure
     jq -e --slurpfile last /dev/fd/3 '
-      .status.phase=="finished" and .status.terminalResult.status=="failed" and
+      $last[0].delivery!=null and $last[0].terminal!=null and
       .status.terminalResult==$last[0].certification.terminal
     ' 3<<<"$last" <<<"$status" >/dev/null || hold 'Certification failure does not match the recorded terminal'
     read_status "$run"
     admit_delivery
     [[ $prId == "$rejectPr" && $sha == "$rejectSha" ]] || hold 'Wrong delivered candidate'
     key=$(jq -r .key <<<"$last")
+    cert=$reject
+    require_pending_certification
     update_attempt '{"open":false,"disposition":"rejected-certification-failure"}'
     echo "Rejected certification $reject. Restart normally to retry."
     return
   fi
-  [[ $(jq .delivery <<<"$last") == null ]] || hold 'Expected an unconfirmed delivery'
+  require_undelivered
   read_status "$run"
   check_source
-  jq -e --slurpfile last /dev/fd/3 '
-    .status.phase=="finished" and .status.metadata.deliveryReceipt==null and
-    .status.terminalResult.status=="failed" and .status.terminalResult.reason=="delivery_unconfirmed" and
-    .status.terminalResult==$last[0].terminal
-  ' 3<<<"$last" <<<"$status" >/dev/null || hold 'Native failure does not match the recorded terminal'
+  validate_failure
+  reason=$(jq -er --slurpfile last /dev/fd/3 '
+    .status.terminalResult | select(.==$last[0].terminal) |
+    .reason | select(IN("delivery_unconfirmed","delivery_failed"))
+  ' 3<<<"$last" <<<"$status") || hold 'Native failure does not match the recorded terminal'
   # Only the original #75 intent predates titles and input hashes and was
   # already synchronized. A managed failure never sets a new repair base.
   repairTip=$attemptBase
-  if [[ $stage == api && $rejectPr == 75 && $preserved == null ]] &&
+  if [[ $stage == api && $rejectPr == 75 && $preserved == null && $reason == delivery_unconfirmed ]] &&
      jq -e --arg id "$run" '.attempts[0] | .runId==$id and (has("title") or has("inputHash") | not)' "$ledger" >/dev/null; then
     legacy=true
     repairTip=$rejectSha
@@ -126,7 +150,20 @@ reject_failed() {
   clean_at "$repairTip"
   [[ $(remote_head) == "$repairTip" ]] || hold 'Repair base differs from issue branch'
   check_preserved "$repairTip"
-  verify_pr "$rejectPr" "$sourceBranch" "$rejectSha" "$attemptBase"
+  if "$noPR"; then
+    [[ $reason == delivery_failed ]] || hold 'Only delivery_failed can be rejected without a PR'
+    # A branch push can succeed before PR creation fails. Query the exact
+    # managed head across all states and targets, leaving any branch untouched.
+    pulls=$(gh api --hostname github.com "repos/$repository/pulls" --method GET \
+      -f state=all -f "head=${repository%/*}:$sourceBranch" -f per_page=1 9>&-) ||
+      hold "Cannot check PRs for $sourceBranch"
+    jq -se '.==[[]]' <<<"$pulls" >/dev/null || hold "Expected no PR for $sourceBranch"
+    edit --arg id "$run" --arg ref "$sourceBranch" '
+      (.attempts[]|select(.runId==$id)) += {disposition:"rejected-failed",open:false,failedWithoutPR:{branch:$ref}}'
+    echo "Rejected $run without a PR. $branch remains at $repairTip. Restart normally to retry."
+    return
+  fi
+  verify_pr "$rejectPr" "$sourceBranch" "$rejectSha" "$attemptBase" "$reason"
   edit --arg s "$stage" --arg id "$run" --arg pr "$rejectPr" --arg ref "$sourceBranch" --arg sha "$rejectSha" \
     --argjson legacy "$legacy" '
     {pullRequestId:$pr,branch:$ref,sha:$sha} as $candidate |
@@ -153,8 +190,10 @@ start_attempt() {
     def repair:
       if .==null then "" else
         (.delivery // .failedPR // .repairBase) as $pr |
-        "\nRepair the previous attempt \(.key) starting at \($head). Reuse its fetched changes where applicable."+
-        "\nThat attempt used base \(.base) and produced candidate \($pr.headRevision // $pr.sha) for PR #\($pr.pullRequestId)."+
+        "\nRepair the previous attempt \(.key) starting at \($head)."+
+        (if .failedWithoutPR!=null then "\nDelivery failed at base \(.base) without a PR."
+         else " Reuse its fetched changes where applicable."+
+           "\nThat attempt used base \(.base) and produced candidate \($pr.headRevision // $pr.sha) for PR #\($pr.pullRequestId)." end)+
         (if .evidence!=null then
            "\nRead the authoritative test and review reports from \($state)/ledger.json with this jq filter."+
            "\n.attempts[] | select(.key == \(.key|tojson) and .runId == \(.runId|tojson)) | .evidence"+
@@ -290,10 +329,9 @@ while :; do
     if jq -e '.status.terminalResult.status=="failed"' <<<"$status" >/dev/null; then
       # Only a first native failure can authorize a later --reject-failed.
       check_source
-      jq -e '.status | .phase=="finished" and .metadata.deliveryReceipt==null and
-        (.terminalResult | .output==null and (.reason|type=="string" and test("\\S")))' <<<"$status" >/dev/null &&
-        jq -e '.terminal==null and .delivery==null and .certification==null and .evidence==null' <<<"$last" >/dev/null ||
-        hold "Inconsistent delivery failure for $run"
+      validate_failure
+      require_undelivered
+      jq -e '.terminal==null' <<<"$last" >/dev/null || hold "Inconsistent delivery failure for $run"
       update_attempt "$(jq -c '{terminal:.status.terminalResult}' <<<"$status")"
       hold "$stage/$run terminal failed; inspect before retry"
     fi

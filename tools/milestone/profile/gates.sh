@@ -84,6 +84,15 @@ read_status() {
       (.partId | type=="string" and test("\\S")) and .partId==.currentPartId)
   ' <<<"$status" >/dev/null || hold "Wrong status receipt for $1"
 }
+valid_failure_terminal() {
+  jq -e '.status=="failed" and .output==null and
+    (.reason|type=="string" and test("\\S"))' >/dev/null
+}
+validate_failure() {
+  jq -ec '.status | select(.phase=="finished" and .metadata.deliveryReceipt==null) |
+    .terminalResult' <<<"$status" | valid_failure_terminal ||
+    hold 'Incomplete or inconsistent native failure'
+}
 observe() {
   local phase
   while :; do
@@ -104,14 +113,16 @@ check_source() {
 }
 # The v2 receipt omits the head branch. Check it independently, even when
 # another branch in the same repository points to the exact same object.
+# Only delivery_failed evidence can refer to a closed, unmerged PR.
 verify_pr() {
   local id=$1 ref=$2 revision=$3 ancestor=$4 pr
   [[ $id =~ ^[1-9][0-9]*$ && $revision =~ ^[a-f0-9]{40}$ && $ref != main ]] ||
     hold 'Invalid PR identity'
   git check-ref-format --branch "$ref" >/dev/null || hold 'Invalid PR branch'
   pr=$(gh api --hostname github.com "repos/$repository/pulls/$id" 9>&-) || hold "Cannot read PR #$id"
-  jq -se --arg repo "$repository" --arg id "$id" --arg ref "$ref" --arg sha "$revision" '
-    length==1 and (.[0] | .number==($id|tonumber) and .state=="open" and .merged==false and .draft==false and
+  jq -se --arg repo "$repository" --arg id "$id" --arg ref "$ref" --arg sha "$revision" --arg failure "${5:-}" '
+    length==1 and (.[0] | .number==($id|tonumber) and .merged==false and
+      ((.state=="open" and .draft==false) or ($failure=="delivery_failed" and .state=="closed")) and
       .html_url==("https://github.com/"+$repo+"/pull/"+$id) and
       .base.repo.full_name==$repo and .base.ref=="main" and
       .head.repo.full_name==$repo and .head.ref==$ref and .head.sha==$sha)
@@ -168,11 +179,31 @@ candidate_checkout() {
   [[ $(git -C "$candidate" rev-parse HEAD) == "$sha" && -z $(git -C "$candidate" status --porcelain) ]] ||
     hold "Changed certification checkout for $run"
 }
+# Older launchers could save an invalid terminal before validating it. Neither
+# a decision nor either copy of the receipt may be superseded on recovery.
+require_pending_certification() {
+  local destination=$state/evidence/$run.json
+  [[ ! -e $destination && ! -L $destination ]] &&
+    jq -e --arg k "$key" --arg r "$run" --arg c "$cert" '
+      . as $ledger |
+      [.attempts[] | select(.key==$k)] | select(length==1) | first |
+      .runId==$r and .certification.runId==$c and .evidence==null and .disposition==null and
+      (if $ledger.qualification==null then .open==true and $ledger.accepted[.stage]==null
+       else $ledger.qualification.runId==$r and ($ledger|has("qualified")|not) end)' "$ledger" >/dev/null ||
+    hold "Certification changed for $run/$cert"
+}
 certify() {
-  local certKey=$key-certify input=$state/$key-certify.input.json digest
+  local certKey=$key-certify input=$state/$key-certify.input.json digest malformedFailure=false
   cert=$(jq -r '.certification.runId // empty' <<<"$last")
-  [[ $(jq -r .certification.terminal.status <<<"$last") != failed ]] ||
-    hold "Recorded certification failure for $cert"
+  if [[ $(jq -r .certification.terminal.status <<<"$last") == failed ]]; then
+    [[ -n $cert ]] || hold 'Missing run ID for recorded certification failure'
+    if jq -c .certification.terminal <<<"$last" | valid_failure_terminal; then
+      hold "Recorded certification failure for $cert"
+    fi
+    # Keep the prior terminal for export_certification. On either result,
+    # check for intervening evidence after observing this same run.
+    malformedFailure=true
+  fi
   if [[ -z $cert ]]; then
     check_input
     check_certifier
@@ -195,11 +226,12 @@ certify() {
   fi
   [[ $cert != "$run" ]] || hold 'Delivery and certification require distinct runs'
   observe "$cert"
-  # A first terminal failure needs a record for --reject-failed, but it
-  # cannot replace a result already recorded or exported before a crash.
+  # A valid failure can replace only an invalid legacy failure, never an
+  # existing certification result or a receipt published before a crash.
   if [[ $(jq -r .status.terminalResult.status <<<"$status") == failed ]]; then
-    [[ ! -e $state/evidence/$run.json && ! -L $state/evidence/$run.json ]] &&
-      jq -e '.certification.terminal==null and .evidence==null' <<<"$last" >/dev/null ||
+    validate_failure
+    require_pending_certification
+    "$malformedFailure" || jq -e '.certification.terminal==null' <<<"$last" >/dev/null ||
       hold "Certification changed for $run/$cert"
     update_attempt "$(jq -c --slurpfile native /dev/fd/3 \
       '{certification:(.certification+{terminal:$native[0].status.terminalResult})}' 3<<<"$status" <<<"$last")"
@@ -208,23 +240,15 @@ certify() {
   export_certification record
 }
 export_certification() {
-  local mode=${1:-verify} terminal prior recorded destination=$state/evidence/$run.json
+  local mode=${1:-verify} terminal prior recorded
   local args=("$state/evidence" "$run" "$cert" "$stage" "$sha" "$originalPins")
   terminal=$(jq -c .status.terminalResult <<<"$status")
   prior=$(jq -c .certification.terminal <<<"$last")
   # Check the ledger even when the evidence file needs to be recreated.
   recorded=$(jq -c .evidence <<<"$last")
   if [[ $prior != null ]] && ! jq -e --slurpfile t /dev/fd/3 '.==$t[0]' 3<<<"$terminal" <<<"$prior" >/dev/null; then
-    # Older launchers saved the terminal before validating it. Only a pending
-    # attempt without either copy of the receipt can replace an invalid one.
-    [[ $mode == record && $recorded == null && ! -e $destination && ! -L $destination ]] &&
-      jq -e --arg k "$key" --arg r "$run" --arg c "$cert" '
-        . as $ledger |
-        .attempts[] | select(.key==$k and .runId==$r and .certification.runId==$c) |
-        .disposition==null and
-        (if $ledger.qualification==null then .open==true
-         else $ledger.qualification.runId==$r and ($ledger|has("qualified")|not) end)' "$ledger" >/dev/null ||
-      hold "Certification changed for $run/$cert"
+    [[ $mode == record ]] || hold "Certification changed for $run/$cert"
+    require_pending_certification
   elif [[ $prior != null ]]; then
     # Keep the field order from the original certification on a matching replay.
     terminal=$prior
