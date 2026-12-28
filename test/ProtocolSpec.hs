@@ -696,6 +696,17 @@ spec = do
             "{\"type\":\"response.create\",\"model\":\"fixture\",\"previous_response_id\":\"opaque/resp\",\"input\":[{\"type\":\"function_call_output\",\"call_id\":\"call_X\",\"output\":\"answer\"}]}"
         other -> expectationFailure (show other)
 
+    it "round-trips an empty final input page on stable and beta routes" $ do
+      let fields = KM.fromList ["object" .= String "list", "data" .= ([] :: [Value]),
+                                "first_id" .= String "", "last_id" .= String "", "has_more" .= False]
+          raw = Object fields
+      (toJSON <$> fromJSON @R.ResponseItemList raw) `shouldBe` Success raw
+      (toJSON <$> fromJSON @R.BetaResponseItemList raw) `shouldBe` Success raw
+      forM_ ["first_id", "last_id"] $ \key ->
+        forM_ [KM.delete key fields, KM.insert key Null fields] $ \invalid -> do
+          accepted (fromJSON @R.ResponseItemList (Object invalid)) `shouldBe` False
+          accepted (fromJSON @R.BetaResponseItemList (Object invalid)) `shouldBe` False
+
     it "retains unknown statuses and distinguishes beta-only output" $ do
       let fixture = snapshot "future" "null" "null"
             "[{\"type\":\"multi_agent_call\",\"id\":\"i\",\"call_id\":\"k\",\"action\":\"list_agents\",\"arguments\":\"{}\"}]"

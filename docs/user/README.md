@@ -188,6 +188,9 @@ use `ReturnedInstructionInputItem`. Beta has the same part types.
 
 `R.ListInputs` returns a single page. Check `responseItemListHasMore` before
 using `responseItemListLastId` as `after`, and guard against repeated cursors.
+The pinned stable and beta schemas require string `first_id` and `last_id`
+fields even when `data` is empty. The offline fixture uses empty strings for
+both IDs. When `has_more` is false, pagination is complete.
 A compacted window is an ordered list of `ItemField` values. Keep all retained
 items in order when constructing subsequent input.
 
