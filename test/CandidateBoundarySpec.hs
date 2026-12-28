@@ -324,6 +324,10 @@ spec = do
     checkChanges searchOnly [removeSearch, restoreServer, hosted "add"] True
     checkChanges searchOnly [removeSearch, restoreMethod "lookup", hosted "add"] False
     checkChanges filtered [removeServer, restoreMethod "search", hosted "add"] True
+    -- Server metadata must not change the result of an ordered method update.
+    let metadata = ["name" .= String "catalog display name", "namespace" .= String "inventory"]
+    checkChanges (metadata ++ allowed) [removeLookup, hosted "add"] True
+    checkChanges (metadata ++ allowed) [removeSearch, hosted "add"] False
   it "validates returned function audio on HTTP, SSE and WebSockets" $ do
     event <- either fail pure (eitherDecode @Value (completion Null))
     case event of

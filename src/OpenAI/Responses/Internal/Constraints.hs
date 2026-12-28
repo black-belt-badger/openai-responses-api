@@ -20,7 +20,7 @@ import qualified Data.ByteString.Base64 as Base64
 import Data.Char (isAscii, isAlpha, isAlphaNum, isHexDigit)
 import Data.Foldable (toList)
 import Data.List (find, nub)
-import Data.Maybe (fromMaybe, isJust, mapMaybe)
+import Data.Maybe (maybeToList, fromMaybe, isJust, mapMaybe)
 import qualified Data.Text as T
 import qualified Data.Text.Encoding as TE
 import Data.Time (UTCTime, defaultTimeLocale, parseTimeM)
@@ -172,10 +172,17 @@ overlappingTools a@(Object left) b@(Object right)
         && (not (supplied left "name" && supplied right "name") || sameTool a b)
 overlappingTools a b = sameTool a b
 
+-- An MCP definition identifies a server. Preserve extension fields on the wire,
+-- but only a reference can select a method in the validation state.
+definitionTool :: Value -> Value
+definitionTool tool@(Object fields)
+  | tagOf tool == Just "mcp" = Object (KM.delete "namespace" (KM.delete "name" fields))
+definitionTool tool = tool
+
 toolEntries :: Object -> Key -> [Value]
 toolEntries update key =
   [tool | Object entry <- arrayField update key,
-          field <- ["definition", "reference"], Just tool <- [KM.lookup field entry]]
+          tool <- map definitionTool (maybeToList (KM.lookup "definition" entry)) ++ maybeToList (KM.lookup "reference" entry)]
 
 distinctToolChanges :: Object -> Parser ()
 distinctToolChanges update =
@@ -291,7 +298,7 @@ applyToolUpdate known active update = (additions ++ filter (not . superseded) kn
     entries = arrayField update (if replacing then "replace" else "add")
     additions = mapMaybe entryTool entries
     entryTool (Object entry) = case KM.lookup "definition" entry of
-      Just tool -> Just tool
+      Just tool -> Just (definitionTool tool)
       Nothing -> resolveToolReference known <$> KM.lookup "reference" entry
     entryTool _ = Nothing
     superseded tool = any (sameTool tool) additions
@@ -302,14 +309,14 @@ applyToolUpdate known active update = (additions ++ filter (not . superseded) kn
 videoTools :: Bool -> Object -> Parser ()
 videoTools beta request = validateActive initial >>= walk False initial initial (arrayField request "input")
   where
-    initial = arrayField request "tools"
+    initial = map definitionTool (arrayField request "tools")
     walk _ _ _ [] _ = pure ()
     walk reset known active (item@(Object fields) : rest) mode = case tagOf item of
       Just "configuration_update" | Just (Object update) <- KM.lookup "tools" fields ->
         let (known', active') = applyToolUpdate known active update
         in validateActive active' >>= walk (reset || KM.member "replace" update) known' active' rest
       Just "additional_tools" ->
-        let added = arrayField fields "tools"
+        let added = map definitionTool (arrayField fields "tools")
             active' = added ++ active
         in validateActive active' >>= walk reset (added ++ known) active' rest
       _ -> do
