@@ -6,7 +6,9 @@ module OpenAI.Responses.API
 
 import Data.Aeson
 import Data.Aeson.Types (Parser)
+import qualified Data.Aeson.KeyMap as KM
 import Data.Text (Text)
+import OpenAI.Responses.Internal.Wire (completionFields)
 
 data TextRequest = TextRequest { model :: Text, input :: Text } deriving (Eq, Show)
 
@@ -37,6 +39,7 @@ instance FromJSON ServiceError where
 instance FromJSON Response where
   parseJSON = withObject "Response" $ \o -> do
     status <- o .: "status"
+    completionFields (KM.delete "incomplete_details" o) status
     state <- case status of
       "completed" -> pure Completed
       "incomplete" -> do
@@ -75,8 +78,9 @@ completedText r = case outcome r of
 instance FromJSON TextResponse where
   parseJSON = withObject "Text response" $ \o -> do
     -- Earlier versions also accepted text fixtures without a status.
+    -- Legacy text callers also treat explicit null as an omitted status.
     status <- o .:? "status" :: Parser (Maybe Text)
     r <- case status of
-      Nothing -> Response <$> o .: "id" <*> pure Completed <*> parseOutput o
+      Nothing -> completionFields (KM.delete "incomplete_details" o) "completed" *> (Response <$> o .: "id" <*> pure Completed <*> parseOutput o)
       Just _ -> parseJSON (Object o)
     either fail pure (completedText r)
