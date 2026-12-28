@@ -23,7 +23,7 @@ An older launcher could save an incomplete terminal, including a failure missing
 
 Use Linux with Bash, Git, jq, coreutils, diffutils, flock, authenticated GitHub CLI access and the local ZeroShot 17.6.2 wrapper. The base profile must use native PR delivery and have separate acceptance and code agents. Check its credentials, provider policy, runtime and spend limits before authorizing any runs. The certification agents inherit those reviewer settings. Use Ruby with YAML, Stack 3.11.1, GHC 9.10.3 and cached dependencies for offline tests. Disable hosted SDK tests.
 
-On Daedalus use Expansion for managed worktrees, campaign data and private verification scratch. Run the following in a Bash shell from this checkout.
+On Daedalus use Expansion for managed worktrees, campaign data and private verification scratch. Start both offline verification and installation in a Bash shell from this checkout.
 
 ```bash
 set -euo pipefail
@@ -34,12 +34,45 @@ test "$(findmnt -rn -M "$HOME/.local/state/zeroshot-worktrees" -o UUID)" = "$uui
 export TMPDIR
 TMPDIR=$(mktemp -d "$exp/ZeroShot/tmp/responses-gate.XXXXXXXX")
 unset ZEROSHOT_BIN OPENAI_API_KEY OPENAI_RUN_LIVE
+```
+
+For offline verification, continue at [Required Hspec suites](#required-hspec-suites). After review the coordinator installs the profiles in the same environment.
+
+```bash
 tools/milestone/profile/install daedalus-default
 zeroshot profile show responses-reviewed-v1
 zeroshot profile show responses-certify-v1
 ```
 
 The installer replaces the two named local profiles, keeps the default and installs the content-addressed test step under `${XDG_DATA_HOME:-$HOME/.local/share}/responses-milestone`. Keep the same installed profiles during a campaign. For an isolated installation test use a separate home and verify the profile list first. Setting `ZEROSHOT_STATE_DIR` alone does not isolate profiles.
+
+After a change to `required-tests`, the coordinator must install the reviewed version before qualifying a real PR. The launcher compares the installed script with the checkout. An old qualification cannot establish that the revised step ran.
+
+## Required Hspec suites
+
+Prepare the compiler and a writable Stack cache for the locked snapshot and stage pins before running offline. The disposable packages use this checkout's `stack.yaml` and `stack.yaml.lock`. The API test dependencies include Hspec, hspec-core, hspec-discover and QuickCheck. To prepare them from the manifest, run `stack --system-ghc --no-install-ghc build --test --only-dependencies` during setup. The test step unsets `OPENAI_API_KEY` and `OPENAI_RUN_LIVE` and runs Stack with `--no-install-ghc` and `--only-locals` against the archived `stack.yaml`. Keep live tests disabled.
+
+The Client and Demo suites use local HTTP servers. For an offline stage check on Daedalus, enter a private namespace with `unshare --map-current-user --keep-caps --net bash`, run `ip link set lo up` there and leave external networking disabled. The disposable qualification cases can run with loopback down.
+
+Make the archive root a Stack project package with `packages: [.]` in `stack.yaml`. Declare every required suite in the root `package.yaml` under `tests` with its test `source-dirs`. The step uses `stack query locals` to check that the package named in this manifest resolves to the archive root. It targets each declared component as `package:test:suite`. A suite of the same name in another local package cannot substitute for a root suite.
+
+Use the standard `hspec-discover` main, `Test.Hspec.hspec` or `Test.Hspec.Runner.hspecWith` once per suite. In the temporary archive the step adds modules under `Test.Hspec` in the first source directory of each suite. These wrap the installed runner, discovery entry point and standard example and QuickCheck functions. The step refuses to overwrite an existing module.
+
+You can let Hpack infer the modules or list them in `other-modules` for each suite. The step resolves YAML aliases in the archived `package.yaml` and adds the runner modules to each explicit list. It keeps the suite's own entries and compiler flags, including flags shared with the library through an anchor. Suites without a list still use Hpack discovery.
+
+Stack's `--rerun-tests` runs previously passing suites again. The certification runner uses Hspec 2.11.18 with `--ignore-dot-hspec --no-dry-run --no-rerun --no-focused-only --fail-on=focused,pending,empty --format=checks --no-color`. Hspec's `--no-rerun` prevents a previous failure report from selecting a subset. Remove focus from examples such as `fit` and resolve pending examples.
+
+The pinned `hspec-discover` still accepts the deprecated `-optF --formatter=…` option. Its generated `hspecWithFormatter` entry point type-checks the requested formatter and passes the spec to the same certification runner as `hspec`. Certification always uses `checks` and leaves the requested formatter unevaluated.
+
+After `evalSpec`, the runner resets extension annotations and available formatters to Hspec's defaults before parsing the options. This clears registered options and transformations such as `registerTransformation` with `filterItems`. It then clears both `configFilterPredicate` and `configSkipPredicate`. These rules apply to settings from `hspecWith` and from `modifyConfig` inside a discovered spec.
+
+Hspec's `--fail-on=empty` detects a nonempty spec filtered down to zero. The runner requires a positive result count equal to the number of examples returned by `evalSpec`. It rejects failures and pending results, including those from cleanup hooks. Only then does it record the suite name and count. After Stack succeeds, the step requires exactly one complete record with a positive count per declared suite. Console output is diagnostic only. HTML formatting and extra summaries printed by a test do not affect the verdict.
+
+Leave `configQuickCheckMaxSuccess` unset or supply a positive count. The runner rejects a nonpositive suite limit before execution. For the stage packages, which depend on QuickCheck directly, the step checks the effective numeric `maxSuccess` on each `prop`, `it` or `specify` property after local `modifyMaxSuccess`, `modifyArgs` and `modifyParams` changes. Zero or negative values fail the example even with `chatty = False`. A suite that depends only on Hspec can still use `prop` and `modifyMaxSuccess`. In that case the step checks the limit at the modifier. No QuickCheck console output is required.
+
+The step ignores home and project `.hspec` files, clears `HSPEC_*` (including `HSPEC_OPTIONS`, `HSPEC_MATCH` and `HSPEC_SKIP`) and isolates Stack's user and system configuration. Remove nonempty `build.test-arguments.additional-args` and `build.skip-components` from the project's `stack.yaml` before certification. Stack can append selectors after the command line or omit an entire suite. The step rejects either setting before invoking Stack.
+
+**Trust boundary.** The count starts with the spec that the executable test code constructs. The gate trusts that code, including spec hooks, property bodies and build logic. For example, a hook can omit examples before `evalSpec` returns, and test code can change an assertion or write a misleading record. Custom runners, manual calls to QuickCheck and code that bypasses the standard constructors are outside the supported workflow. A separate runner that only prints a successful summary leaves the required record missing and fails certification. Both independent reviewers still need to check the candidate, including changes to test discovery and behavior.
 
 ## Offline checks and disposable review cases
 
@@ -50,7 +83,29 @@ tools/milestone/dry-run
 
 These CI checks use no provider or forge. The dry run restricts Git transport to local files. It retains the printed disposable repositories, generated worktrees, fake CLI and GitHub responses, ledgers and submission traces. It covers dependency invalidation, rejection and repair, exhaustion, suspension, both lost submit replies, interruption during polling and publication, mismatched terminal records, wrong PR identity even at the same SHA, and unrelated history. It also changes the upstream and profile between submission attempts, retries a first unconfirmed client delivery, recovers from consecutive unconfirmed API deliveries, and changes each destination just before Git advertises its refs.
 
-`tools/milestone/profile/qualify` is an optional operator check using **real reviewer sessions** on a disposable Haskell package. It runs all cases or accepts names from `pass skipped contract failure`. It uses the installed certification profile and replays its terminal data through the offline launcher fixture. The passing case must reach the client submission boundary. A pending Hspec example and either reviewer rejection must stop before it. This exercise uses simulated PR delivery and cannot qualify a real PR.
+To test the checkout's script before installation, run the disposable Hspec cases with `--offline` first. On Daedalus the following also disables networking for the whole replay.
+
+```bash
+unshare --map-current-user --net tools/milestone/profile/qualify --offline
+```
+
+Supply case names after `--offline` to run a subset. Each case commits a real Hspec package and replays its test results with simulated reviewer decisions and local Git remotes. Inspect `tests.json` and `replay-ledger.json` under the printed evidence directory. The default cases cover the following outcomes.
+
+- `pass`, `description`, `output-summary` and `output-html` reach the client submission boundary. These cover ordinary output, an example named “accepts 0 examples, with a default”, a test printing an extra passing summary and Hspec's HTML output.
+- `explicit-modules` declares `other-modules: [ProbeSpec]` and builds with `-Wall -Werror`. Both discovered examples must pass and reach Client.
+- `yaml-alias` shares `[-Wall, -Werror]` between the library and test suite through `&strict` and `*strict`. Its control, `yaml-expanded`, repeats the list inline. Both declare `other-modules: [ProbeSpec]`, run both examples and reach Client.
+- `discover-formatter` and `discover-formatter-failure` both use `-optF --formatter=Test.Hspec.Core.Formatters.checks`. Two passing examples reach Client. Changing the second assertion exposes one failure and stops at API.
+- `focused`, `skipped`, `cleanup-pending`, `empty`, `dry-run`, `rerun`, `selectors`, `spec-config` and `stack-args` stop at API. The focused case pairs a passing `fit` with a failing `it`. The discovered hook in `spec-config` sets dry run and both selection predicates.
+- `stack-package` selects a passing `check` suite in another directory and fails the root check. Changing only the package path back to `.` in `stack-package-control` exposes the failing root example. `stack-package-same-name` rejects the other directory even when both package names match. `stack-package-extra` includes both packages and reaches Client with just the passing root suite.
+- `stack-skip` rejects a skipped sibling suite before the build. `stack-skip-control` runs that sibling with an empty skip list and exposes its failure.
+- `runner-filter`, `runner-skip` and `runner-focused-only` expose the failing example despite the supplied runner settings. `runner-pair` passes with one run per suite. `runner-bypass` uses a separate runner for the second suite and `runner-duplicate` runs it twice. Both stop at API.
+- `runner-transform` registers a filter in a discovered `SpecHook.hs`. It and `runner-transform-control` must both run two examples, report one failure and stop before Client.
+- `qc-zero` and `qc-negative` reject invalid suite limits. `qc-local-zero` rejects a local zero limit. `qc-control` exposes the failing property on its first input with a limit of 100. `qc-pass` runs three inputs despite ambient zero limits and reaches Client.
+- `qc-quiet-zero` and `qc-quiet-control` run the same always-failing property with `chatty = False`. The zero limit fails validation and the limit of 100 exposes the failure on the first input. Both stop at API. `qc-quiet-pass` raises the final limit to one and reaches Client with a passing property.
+- `qc-args-zero` and `qc-params-negative` reject quiet properties declared with `it` and `specify` when the limit is changed through `modifyArgs` or `modifyParams`.
+- Both simulated reviewers pass for every test rejection. In `contract` and `failure` the tests pass and each reviewer independently stops handoff.
+
+**Without `--offline`, `tools/milestone/profile/qualify` starts real reviewer sessions.** The default operator run uses `pass skipped contract failure` with the installed certification profile and replays its terminal data through the same launcher fixture. Operators can also request `focused` explicitly. Both modes simulate PR delivery and cannot qualify a real PR.
 
 ## Qualify an existing real PR
 
@@ -96,7 +151,7 @@ A test or reviewer rejection stays in the ledger. The repair task names the base
 
 If an older launcher stopped with `Argument list too long`, resume with the same config and state directory. Existing submission keys and inputs remain valid.
 
-Client and demo inputs carry accepted upstream SHAs. The test step checks `stack.yaml` and `stack.yaml.lock` pins and rejects missing, empty, pending or failing Stack suites. Include the cross-repo integration suite in the demo tests. An upstream change invalidates downstream approvals. Exit 2 means incomplete. Other nonzero statuses can indicate a configuration, Git or CLI error.
+Client and demo inputs carry accepted upstream SHAs. The test step checks `stack.yaml` and `stack.yaml.lock` pins and rejects missing, empty, focused, pending or failing Stack suites. Include the cross-repo integration suite in the demo tests. An upstream change invalidates downstream approvals. Exit 2 means incomplete. Other nonzero statuses can indicate a configuration, Git or CLI error.
 
 ## Recover the existing #75 campaign
 

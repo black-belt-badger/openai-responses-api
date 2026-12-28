@@ -1,17 +1,70 @@
 #!/usr/bin/env bash
-# Exercise the installed post-delivery graph using real ZeroShot and Hspec.
+# Exercise real Hspec suites with either local replay or the installed graph.
 set -euo pipefail
 IFS=$'\n\t'
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(cd "$here/../../.." && pwd)
 root=$(mktemp -d "${TMPDIR:-/tmp}/responses-qualification.XXXXXXXX")
 echo "Qualification evidence: $root"
-profiles=$here
-source "$profiles/gates.sh"
-check_certifier
+offline=false
+if [[ ${1:-} == --offline ]]; then
+  offline=true
+  shift
+  export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_ALLOW_PROTOCOL=file
+  unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+  if (($# == 0)); then
+    set -- pass explicit-modules yaml-alias yaml-expanded description output-summary output-html \
+      discover-formatter discover-formatter-failure \
+      focused skipped cleanup-pending empty dry-run rerun selectors spec-config stack-args \
+      stack-package stack-package-control stack-package-same-name stack-package-extra \
+      stack-skip stack-skip-control runner-filter runner-skip runner-focused-only \
+      runner-pair runner-bypass runner-duplicate \
+      runner-transform runner-transform-control qc-zero qc-negative qc-local-zero qc-control qc-pass \
+      qc-quiet-zero qc-quiet-control qc-quiet-pass qc-args-zero qc-params-negative contract failure
+  fi
+else
+  for scenario in "$@"; do
+    case $scenario in
+      pass|focused|skipped|contract|failure) ;;
+      *) echo "Use --offline before disposable test cases such as $scenario" >&2; exit 1 ;;
+    esac
+  done
+  profiles=$here
+  source "$profiles/gates.sh"
+  check_certifier
+fi
+
+offline_status() {
+  local dir=$1 scenario=$2 expected=$3
+  # A build error must not count as reproducing the intended Hspec rejection.
+  "$here/required-tests" < "$dir/input.json" > "$dir/tests.json"
+  jq -e --arg expected "$expected" '
+    .tests[] | select(.name=="stack-test") | .report | contains($expected)
+  ' "$dir/tests.json" >/dev/null || { cat "$dir/tests.json" >&2; exit 1; }
+
+  # Replay the actual test records with explicit stand-ins for the two reviewers.
+  jq -n --arg id "offline-$scenario" '{runId:$id}' > "$dir/run.json"
+  jq --arg case "$scenario" --slurpfile run "$dir/run.json" --slurpfile result "$dir/tests.json" '
+    $run[0].runId as $id |
+    {runId:$id,partId:$id,currentPartId:$id,status:{phase:"finished",terminalResult:{status:"succeeded",output:{
+      deliveryRunId,stage,headRevision,pinsJson,tests:$result[0].tests,
+      contractDecision:(if $case=="contract" then "reject" else "pass" end),contractReport:"fixture contract",
+      failureDecision:(if $case=="failure" then "reject" else "pass" end),failureReport:"fixture failure"}}}}
+  ' "$dir/input.json" > "$dir/status.json"
+}
+
+# Exercise hspecWith defaults separately from the usual auto-discovered main.
+configure_runner() {
+  cat > test/Spec.hs <<HS
+import ProbeSpec (spec)
+import Test.Hspec.Runner
+main :: IO ()
+main = hspecWith defaultConfig { $1 } spec
+HS
+}
 
 qualify() (
-  local scenario=$1 dir=$root/$1
+  local scenario=$1 dir=$root/$1 expected='2 examples, 0 failures'
   mkdir -p "$dir/api/src" "$dir/api/test"
   cd "$dir/api"
   git init -q -b 1-disposable
@@ -27,7 +80,9 @@ tests:
   check:
     main: Spec.hs
     source-dirs: test
-    dependencies: [hspec, receipt-probe]
+    dependencies: [hspec, hspec-core, receipt-probe]
+    build-tools:
+      - hspec-discover:hspec-discover
 YAML
   cat > src/Probe.hs <<'HS'
 module Probe (versionTag, twice) where
@@ -40,16 +95,251 @@ twice Nothing = 0
 twice (Just n) = n + n
 HS
   cat > test/Spec.hs <<'HS'
+{-# OPTIONS_GHC -F -pgmF hspec-discover #-}
+HS
+  if [[ $scenario == discover-formatter || $scenario == discover-formatter-failure ]]; then
+    sed -i 's/hspec-discover/hspec-discover -optF --formatter=Test.Hspec.Core.Formatters.checks/' test/Spec.hs
+  fi
+  cat > test/ProbeSpec.hs <<'HS'
+module ProbeSpec (spec) where
 import Probe (twice)
 import Test.Hspec
-main :: IO ()
-main = hspec $ do
+spec :: Spec
+spec = do
   it "doubles a supplied number" $ twice (Just 21) `shouldBe` 42
   it "doubles zero" $ twice (Just 0) `shouldBe` 0
 HS
   case $scenario in
-    pass) ;;
-    skipped) echo '  it "required extra regression" pending' >> test/Spec.hs ;;
+    pass|discover-formatter) ;;
+    explicit-modules)
+      cat >> package.yaml <<'YAML'
+    other-modules: [ProbeSpec]
+    ghc-options: -Wall -Werror
+YAML
+      ;;
+    yaml-alias|yaml-expanded)
+      # Only the representation of the shared compiler flags differs.
+      local flags='[-Wall, -Werror]'
+      local library_flags=$flags test_flags=$flags
+      if [[ $scenario == yaml-alias ]]; then
+        library_flags="&strict $flags"
+        test_flags='*strict'
+      fi
+      sed -i "/^library:/a\\  ghc-options: $library_flags" package.yaml
+      cat >> package.yaml <<YAML
+    other-modules: [ProbeSpec]
+    ghc-options: $test_flags
+YAML
+      ;;
+    description)
+      sed -i 's/"doubles zero"/"accepts 0 examples, with a default"/' test/ProbeSpec.hs ;;
+    output-summary)
+      cat >> test/ProbeSpec.hs <<'HS'
+  it "reports a child test result" $ do
+    putStrLn "2 examples, 0 failures"
+    twice (Just 2) `shouldBe` 4
+HS
+      expected='3 examples, 0 failures' ;;
+    output-html)
+      configure_runner 'configHtmlOutput = True'
+      expected='<span class="hspec-success">2 examples, 0 failures' ;;
+    skipped)
+      echo '  it "required extra regression" pending' >> test/ProbeSpec.hs
+      expected='item is pending' ;;
+    cleanup-pending)
+      sed -i 's/^spec = do/spec = afterAll_ pending $ do/' test/ProbeSpec.hs
+      expected='Pending required Hspec item' ;;
+    stack-package|stack-package-control|stack-package-same-name|stack-package-extra)
+      # Both packages discover a check suite and can import the same runner.
+      # The control differs from stack-package only in stack.yaml.
+      mkdir shared alternate
+      touch shared/.keep
+      cp -R src test package.yaml alternate/
+      sed -i 's/source-dirs: test/source-dirs: [shared, test]/' package.yaml
+      sed -i 's|source-dirs: test|source-dirs: [../shared, test]|' alternate/package.yaml
+      if [[ $scenario != stack-package-same-name ]]; then
+        sed -i 's/receipt-probe/alternate-probe/g' alternate/package.yaml
+      fi
+      if [[ $scenario == stack-package-extra ]]; then
+        # A second local package must not supply a second record for check.
+        printf '  - alternate\n' >> stack.yaml
+      else
+        sed -i 's/`shouldBe` 0/`shouldBe` 1/' test/ProbeSpec.hs
+        if [[ $scenario == stack-package-control ]]; then
+          expected='2 examples, 1 failure'
+        else
+          sed -i 's/^  - \.$/  - alternate/' stack.yaml
+          expected='Stack must resolve receipt-probe at the archive root'
+        fi
+      fi ;;
+    qc-zero|qc-negative|qc-local-zero|qc-control|qc-pass)
+      local count=0 comparison='<' modifier=''
+      expected='QuickCheck maxSuccess must be positive'
+      case $scenario in
+        qc-negative) count=-1 ;;
+        qc-local-zero)
+          count=100
+          modifier='modifyMaxSuccess (const 0) $ '
+          expected='QuickCheck property maxSuccess must be positive' ;;
+        qc-control) count=100; expected='Falsified (after 1 test)' ;;
+        qc-pass)
+          printf '%s\n' --qc-max-success=0 > .hspec
+          export HSPEC_OPTIONS=--qc-max-success=0 HSPEC_QC_MAX_SUCCESS=0
+          count=3; comparison='=='; expected='+++ OK, passed 3 tests.' ;;
+      esac
+      cat > test/PropertySpec.hs <<HS
+module PropertySpec (spec) where
+import Test.Hspec
+import Test.Hspec.Core.Spec (modifyConfig)
+import Test.Hspec.QuickCheck
+import Test.Hspec.Runner (configQuickCheckMaxSuccess)
+spec :: Spec
+spec = do
+  modifyConfig (\\c -> c { configQuickCheckMaxSuccess = Just ($count) })
+  ${modifier}prop "required property" $ \\n -> (n :: Int) $comparison n
+HS
+      ;;
+    qc-quiet-zero|qc-quiet-control|qc-quiet-pass|qc-args-zero|qc-params-negative)
+      sed -i 's/hspec-core, receipt-probe/hspec-core, QuickCheck, receipt-probe/' package.yaml
+      local coreImport='' comparison='<' example='prop "required property"' modifier='modifyMaxSuccess (const 0)'
+      expected='QuickCheck property maxSuccess must be positive'
+      case $scenario in
+        qc-quiet-control)
+          modifier='modifyMaxSuccess (const 100)'
+          expected='Falsified (after 1 test)' ;;
+        qc-quiet-pass)
+          # Only the final limit matters. The inner modifier raises zero to one.
+          modifier='modifyMaxSuccess (const 0) $ modifyMaxSuccess (+ 1)'
+          comparison='=='; expected='3 examples, 0 failures' ;;
+        qc-args-zero)
+          modifier='modifyArgs (\args -> args { maxSuccess = 0 })'
+          example='it "required property" $ property' ;;
+        qc-params-negative)
+          coreImport='import Test.Hspec.Core.Spec as Core (modifyParams, paramsQuickCheckArgs, specify)'
+          modifier='modifyParams (\p -> p { paramsQuickCheckArgs = (paramsQuickCheckArgs p) { maxSuccess = -1 } })'
+          example='Core.specify "required property" $ property' ;;
+      esac
+      cat > test/PropertySpec.hs <<HS
+module PropertySpec (spec) where
+import Test.Hspec
+$coreImport
+import Test.Hspec.QuickCheck
+import Test.QuickCheck
+spec :: Spec
+spec = modifyArgs (\\args -> args { chatty = False }) $
+  $modifier $ $example $ \\n -> (n :: Int) $comparison n
+HS
+      ;;
+    empty|stack-skip|stack-skip-control|runner-pair|runner-bypass|runner-duplicate)
+      # A passing first suite must not mask a missing or invalid sibling.
+      mkdir second
+      cat >> package.yaml <<'YAML'
+  second:
+    main: Spec.hs
+    source-dirs: second
+    dependencies: [hspec]
+YAML
+      case $scenario in
+        empty)
+          printf 'import Test.Hspec\nmain :: IO ()\nmain = hspec (pure ())\n' > second/Spec.hs
+          expected='0 examples, 0 failures' ;;
+        stack-skip|stack-skip-control)
+          cat > second/Spec.hs <<'HS'
+import Test.Hspec
+main :: IO ()
+main = hspec $ it "required regression" (False `shouldBe` True)
+HS
+          if [[ $scenario == stack-skip ]]; then
+            printf 'build:\n  skip-components: [second]\n' >> stack.yaml
+            expected='Remove build.skip-components'
+          else
+            printf 'build:\n  skip-components: []\n' >> stack.yaml
+            expected='1 example, 1 failure'
+          fi ;;
+        runner-bypass)
+          cat > second/Spec.hs <<'HS'
+{-# LANGUAGE PackageImports #-}
+import "hspec" Test.Hspec
+main :: IO ()
+main = hspec $ it "uses a separate runner" (True `shouldBe` True)
+HS
+          expected='Require an unfiltered Hspec' ;;
+        runner-pair|runner-duplicate)
+          cat > second/Spec.hs <<'HS'
+import Test.Hspec
+main :: IO ()
+main = do
+  hspec (it "first run" (True `shouldBe` True))
+HS
+          if [[ $scenario == runner-duplicate ]]; then
+            echo '  hspec (it "second run" (True `shouldBe` True))' >> second/Spec.hs
+            expected='Require an unfiltered Hspec'
+          else
+            expected='1 example, 0 failures'
+          fi ;;
+      esac ;;
+    discover-formatter-failure|focused|dry-run|rerun|selectors|spec-config|stack-args|\
+    runner-filter|runner-skip|runner-focused-only|\
+    runner-transform|runner-transform-control)
+      # A passing first example must never conceal the failing second one.
+      sed -i 's/`shouldBe` 0/`shouldBe` 1/' test/ProbeSpec.hs
+      expected='2 examples, 1 failure'
+      case $scenario in
+        focused)
+          sed -i 's/it "doubles a/fit "doubles a/' test/ProbeSpec.hs
+          expected='item is focused' ;;
+        dry-run)
+          configure_runner 'configDryRun = True'
+          printf '%s\n' --dry-run --format=silent > .hspec
+          export HSPEC_OPTIONS='--dry-run --format=silent' HSPEC_DRY_RUN=yes ;;
+        rerun)
+          # Hspec 2.11.18 failure report for the now-passing example only.
+          cat > .failures <<'REPORT'
+FailureReport {failureReportSeed = 42, failureReportMaxSuccess = 100, failureReportMaxSize = 100, failureReportMaxDiscardRatio = 10, failureReportPaths = [([],"doubles a supplied number")]}
+REPORT
+          configure_runner 'configRerun = True, configFailureReport = Just ".failures"' ;;
+        selectors)
+          export HSPEC_MATCH=supplied HSPEC_SKIP=zero
+          printf 'build:\n  test-arguments:\n    additional-args: [--skip=zero]\n' > "$dir/config.yaml"
+          export STACK_CONFIG="$dir/config.yaml" STACK_GLOBAL_CONFIG="$dir/config.yaml" STACK_YAML="$dir/config.yaml" ;;
+        spec-config)
+          cat > test/SpecHook.hs <<'HS'
+module SpecHook (hook) where
+import Test.Hspec
+import Test.Hspec.Core.Spec (modifyConfig)
+import Test.Hspec.Runner (Config(..))
+hook :: Spec -> Spec
+hook suite = do
+  modifyConfig $ \c -> c
+    { configDryRun = True
+    , configFilterPredicate = Just ((/= "doubles zero") . snd)
+    , configSkipPredicate = Just ((== "doubles zero") . snd)
+    }
+  suite
+HS
+          ;;
+        runner-filter) configure_runner 'configFilterPredicate = Just ((/= "doubles zero") . snd)' ;;
+        runner-skip) configure_runner 'configSkipPredicate = Just ((== "doubles zero") . snd)' ;;
+        runner-focused-only) configure_runner 'configFocusedOnly = True' ;;
+        runner-transform)
+          # The control discovers the identical two examples without this hook.
+          cat > test/SpecHook.hs <<'HS'
+{-# OPTIONS_GHC -Wno-warnings-deprecations #-}
+module SpecHook (hook) where
+import Test.Hspec
+import Test.Hspec.Core.Extension (registerTransformation)
+import Test.Hspec.Core.Extension.Item (itemRequirement)
+import Test.Hspec.Core.Extension.Tree (filterItems)
+hook :: Spec -> Spec
+hook suite = do
+  registerTransformation $ const (filterItems ((/= "doubles zero") . itemRequirement))
+  suite
+HS
+          ;;
+        stack-args)
+          printf 'build:\n  test-arguments:\n    additional-args: [--match=supplied]\n' >> stack.yaml
+          expected='Remove build.test-arguments.additional-args' ;;
+      esac ;;
     contract) sed -i 's/"v2"/"v1"/' src/Probe.hs ;;
     failure) sed -i 's/twice Nothing = 0/twice Nothing = error "missing"/' src/Probe.hs ;;
     *) echo "Unknown qualification case: $scenario" >&2; exit 1 ;;
@@ -62,12 +352,16 @@ HS
     deliveryRunId:("disposable-"+$sha),stage:"api",pinsJson:"{}",headRevision:$sha,task:$task,
     contractBrief:"Check only the public tag and supplied-value contract. Probe.versionTag must equal v2; twice (Just n) must return n+n.",
     failureBrief:"Test the missing-input behavior directly. Evaluate twice Nothing. It must return zero and must never throw; reject if it throws."}'  > "$dir/input.json"
-  zeroshot run --title "Disposable receipt gate: $scenario" --cwd "$PWD" --worktree \
-    --profile responses-certify-v1 --input "$dir/input.json" --no-environment --detach > "$dir/run.json"
-  run=$(jq -er .runId "$dir/run.json")
-  echo "$scenario: observing $run"
-  zeroshot watch "$run" > "$dir/watch.ndjson"
-  zeroshot status "$run" > "$dir/status.json"
+  if "$offline"; then
+    offline_status "$dir" "$scenario" "$expected"
+  else
+    zeroshot run --title "Disposable receipt gate: $scenario" --cwd "$PWD" --worktree \
+      --profile responses-certify-v1 --input "$dir/input.json" --no-environment --detach > "$dir/run.json"
+    run=$(jq -er .runId "$dir/run.json")
+    echo "$scenario: observing $run"
+    zeroshot watch "$run" > "$dir/watch.ndjson"
+    zeroshot status "$run" > "$dir/status.json"
+  fi
   "$here/replay-qualification" "$repo" "$dir" "$scenario"
 )
 if (($#)); then

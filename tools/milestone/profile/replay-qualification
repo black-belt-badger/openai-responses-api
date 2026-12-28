@@ -3,17 +3,27 @@
 set -euo pipefail
 IFS=$'\n\t'
 repo=$1 dir=$2 caseName=$3
-"$repo/tools/milestone/dry-run" --replay "$dir" "$caseName"
 run=$(jq -er .runId "$dir/run.json")
 sha=$(git -C "$dir/api" rev-parse HEAD)
-contract=pass failure=pass tests=pass
+contract=pass failure=pass tests=pass outcome=reject
 case $caseName in
-  pass) jq -e --arg sha "$sha" '.accepted.api.sha==$sha' "$dir/replay-ledger.json" >/dev/null ;;
-  skipped|contract|failure)
-    jq -e '.accepted=={} and .attempts[0].disposition=="repair-or-repin"' "$dir/replay-ledger.json" >/dev/null
-    case $caseName in skipped) tests=reject;; contract) contract=reject;; failure) failure=reject;; esac ;;
+  pass|explicit-modules|yaml-alias|yaml-expanded|description|output-summary|output-html|discover-formatter) outcome=pass ;;
+  stack-package-extra|runner-pair|qc-pass|qc-quiet-pass) outcome=pass ;;
+  discover-formatter-failure|focused|skipped|cleanup-pending|empty|dry-run|rerun|selectors|spec-config) tests=reject ;;
+  stack-args|stack-package|stack-package-control|stack-package-same-name|stack-skip|stack-skip-control) tests=reject ;;
+  runner-filter|runner-skip|runner-focused-only|runner-bypass|runner-duplicate) tests=reject ;;
+  runner-transform|runner-transform-control|qc-zero|qc-negative|qc-local-zero|qc-control) tests=reject ;;
+  qc-quiet-zero|qc-quiet-control|qc-args-zero|qc-params-negative) tests=reject ;;
+  contract) contract=reject ;;
+  failure) failure=reject ;;
   *) exit 1 ;;
 esac
+"$repo/tools/milestone/dry-run" --replay "$dir" "$outcome"
+if [[ $outcome == pass ]]; then
+  jq -e --arg sha "$sha" '.accepted.api.sha==$sha' "$dir/replay-ledger.json" >/dev/null
+else
+  jq -e '.accepted=={} and .attempts[0].disposition=="repair-or-repin"' "$dir/replay-ledger.json" >/dev/null
+fi
 jq -e --arg run "$run" --arg c "$contract" --arg f "$failure" --arg t "$tests" '
   .attempts[0].evidence | .certificationRunId==$run and
   ([.reviews[]|select(.role=="contract").verdict]==[$c]) and
