@@ -58,8 +58,7 @@ fi
 read_status "$run"
 admit_delivery
 [[ $sha == "$expectedSha" && $prId == "$expectedId" ]] || hold 'Native delivery differs from the requested PR or SHA'
-update_attempt "$(jq -nc --argjson d "$delivery" --argjson t "$(jq -c .status.terminalResult <<<"$status")" \
-  '{delivery:$d,terminal:$t}')"
+update_attempt "$(jq -c '.status | {delivery:.metadata.deliveryReceipt,terminal:.terminalResult}' <<<"$status")"
 if "$inspect"; then
   echo "Native delivery verified for $repository #$prId at $sha. Delivery check only. No certification or qualification."
   exit 0

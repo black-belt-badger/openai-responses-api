@@ -88,7 +88,11 @@ The launcher rechecks delivery before mapping an approved head. It uses an ordin
 
 The ledger journals immutable inputs, readable titles and separate opaque submission keys before launching. A lost reply reuses the same key, title, input and checkout. Before every delivery submission, including recovery, the launcher checks the upstream, the certifier and the delivery profile's success record and bindings against the native template. If these changed, restore the original settings and resume with the same ledger. Known IDs are observed again.
 
-A test or reviewer rejection is kept for the next repair. Client and demo inputs carry accepted upstream SHAs. The test step checks `stack.yaml` and `stack.yaml.lock` pins and rejects missing, empty, pending or failing Stack suites. Include the cross-repo integration suite in the demo tests. An upstream change invalidates downstream approvals. Exit 2 means incomplete. Other nonzero statuses can indicate a configuration, Git or CLI error.
+A test or reviewer rejection stays in the ledger. The repair task names the base, candidate SHA and PR. Use its jq filter on `STATE-DIRECTORY/ledger.json` to read the full reports from the previous attempt's `.evidence` field. The filter matches both the attempt key and the delivery run ID. The export at `evidence/DELIVERY_RUN_ID.json` is a copy. If it is missing or differs after a rejection, use the ledger. For a failed run without a receipt, the task identifies the failure in the ledger.
+
+If an older launcher stopped with `Argument list too long`, resume with the same config and state directory. Existing submission keys and inputs remain valid.
+
+Client and demo inputs carry accepted upstream SHAs. The test step checks `stack.yaml` and `stack.yaml.lock` pins and rejects missing, empty, pending or failing Stack suites. Include the cross-repo integration suite in the demo tests. An upstream change invalidates downstream approvals. Exit 2 means incomplete. Other nonzero statuses can indicate a configuration, Git or CLI error.
 
 ## Recover the existing #75 campaign
 

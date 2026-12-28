@@ -21,3 +21,7 @@ Reviewers interrupted the first ledger update after a rejection receipt appeared
 Replaying #76 with the fields of each test result in a different order passed the JSON comparison but changed the restored receipt's checksum. After validating the replay, the exporter now writes the matching ledger evidence in its original field order. The probe and campaign fixtures compare the restored bytes with the original receipt.
 
 Interrupting 1e6b99f after publication but before the ledger recorded evidence exposed the same ordering problem on upgrade. The probe and campaign now retain the matching saved terminal and recover the original field order from the published receipt, or from the terminal if the file is gone. Offline replay restored the original #76 checksum and kept the rejection binding.
+
+Both #77 reviewers found that a 70,000-byte rejection exceeded the Linux argument limit when the launcher passed the terminal and evidence together to jq. The disposable reproduction exited 126 twice with a 142,349-byte attempt. Passing the attempt on stdin and referring to the receipt in the repair task let that same ledger finish all three stages. Larger individual reports also need file input during certification and replay.
+
+After the launcher closed a rejected attempt, removing or replacing its exported receipt left the retry worker without reliable findings. The repair task now includes a jq filter that selects the committed evidence by attempt key and delivery run ID. The exported receipt remains an optional copy for the worker.

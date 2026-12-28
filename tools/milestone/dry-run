@@ -175,7 +175,7 @@ cert=run-$(cat "$FIXTURE/certifications")
 jq --slurpfile reply "$FIXTURE/$cert.status" '
   .attempts[0].certification += ($reply[0] |
     {runId,terminal:(.status.terminalResult | del(.output.failureReport))})' "$ledger" > "$FIXTURE/pending"
-jq '.status.terminalResult.output.failureReport=("x"*70000)' "$FIXTURE/$cert.status" > "$FIXTURE/original-cert"
+jq '.status.terminalResult.output.failureReport=("x"*200000)' "$FIXTURE/$cert.status" > "$FIXTURE/original-cert"
 cp "$FIXTURE/original-cert" "$FIXTURE/$cert.status"
 receipt=$state/evidence/$run.json
 interrupt_probe_publication() {
@@ -330,6 +330,100 @@ cmp "$FIXTURE/lost" "$receipt"
 order api,api,client,demo
 jq -e '.attempts[0].evidence.reviews[1].verdict=="reject" and .attempts[1].evidence.reviews[1].verdict=="pass"' "$FIXTURE/state/ledger.json" >/dev/null
 echo 'PASS interrupted first ledger commit, lost rejection receipt, repair and fresh approval'
+
+# Pause at each certification submission to supply large native results before
+# the launcher observes them. The ledger still has the key but no run ID.
+review() {
+  local cert
+  touch "$FIXTURE/lost-cert"
+  invoke 75
+  cert=run-$(tail -n1 "$FIXTURE/certifications")
+  [[ $cert == *-"$1"-certify ]]
+  jq ".status.terminalResult.output |= ($2)" "$FIXTURE/$cert.status" > "$FIXTURE/review"
+  mv "$FIXTURE/review" "$FIXTURE/$cert.status"
+}
+
+for fault in missing replaced; do
+  fixture "rejection-$fault"
+  review api-1 '.failureDecision="reject" | .failureReport=("x"*70000)'
+  # A dirty checkout stops the launcher after closing the rejection but before
+  # it can write the next input. Change only the export before restarting.
+  touch "$FIXTURE/api/dirty"
+  invoke 2
+  rm "$FIXTURE/api/dirty"
+  order api
+  ledger=$FIXTURE/state/ledger.json
+  run=$(jq -er '.attempts | select(length==1) | .[0] |
+    select(.open==false and .disposition=="repair-or-repin") | .runId' "$ledger")
+  receipt=$FIXTURE/state/evidence/$run.json
+  jq -e '.reviews[1] | .verdict=="reject" and .report==("x"*70000)' "$receipt" >/dev/null
+  mv "$receipt" "$FIXTURE/original"
+  if [[ $fault == replaced ]]; then
+    jq '.reviews[1].report="unverified replacement"' "$FIXTURE/original" > "$receipt"
+  fi
+  invoke 0
+  order api,api,client,demo
+  key=$(jq -er '.attempts[1].key' "$ledger")
+  # Follow the submitted instructions against the ledger after later attempts.
+  filter=$(jq -er --arg ledger "$ledger" --arg path "$receipt" '
+    .input.task | select(length<4096 and contains($ledger) and contains($path) and
+      (contains("unverified replacement")|not)) | split("\n")[] | select(startswith(".attempts[]"))
+  ' "$FIXTURE/$key.request")
+  jq -e "$filter" "$ledger" | cmp "$FIXTURE/original" -
+done
+echo 'PASS retry finds the committed rejection after receipt loss or replacement'
+
+fixture long-reports
+ledger=$FIXTURE/state/ledger.json
+review api-1 '.contractDecision="reject" | .contractReport=("x"*70000)'
+review api-2 '.contractReport=("c"*524288) | .failureReport=("f"*524288)'
+review client-1 '.failureDecision="reject" | .failureReport=("y"*200000)'
+touch "$FIXTURE/lost-receipt"
+invoke 75
+order api,api,client,client
+cp "$ledger" "$FIXTURE/before-restart"
+jq -e '
+  [.attempts[].disposition]==["repair-or-repin","accepted","repair-or-repin",null] and
+  .attempts[0].evidence.reviews[0].report==("x"*70000) and
+  [.attempts[1].evidence.reviews[].report]==[("c"*524288),("f"*524288)] and
+  .attempts[2].evidence.reviews[1].report==("y"*200000) and
+  .attempts[3].runId==null and .attempts[3].pins=={api:.accepted.api.sha}
+' "$ledger" >/dev/null
+for i in 0 2; do
+  key=$(jq -r ".attempts[$i+1].key" "$ledger")
+  receipt=$FIXTURE/state/evidence/$(jq -r ".attempts[$i].runId" "$ledger").json
+  jq -e --argjson i "$i" --arg path "$receipt" --arg ledger "$ledger" --slurpfile file "$receipt" \
+    --slurpfile input "$FIXTURE/state/$key.input.json" '
+    .attempts[$i] as $old | $old.evidence==$file[0] and
+    ($input[0].task | length<4096 and contains($path) and contains($ledger) and
+      contains($old.key|tojson) and contains($old.runId|tojson) and contains($old.base) and
+      contains($old.delivery.headRevision) and contains("PR #"+$old.delivery.pullRequestId))
+  ' "$ledger" >/dev/null
+done
+# A single changed byte at the end of the accepted report must block the
+# outstanding client retry, even if the published API receipt is missing.
+cert=$(jq -r .accepted.api.certificationRunId "$ledger")
+receipt=$FIXTURE/state/evidence/$(jq -r .accepted.api.runId "$ledger").json
+mv "$receipt" "$FIXTURE/evidence"
+mv "$FIXTURE/$cert.status" "$FIXTURE/original-cert"
+jq '.status.terminalResult.output.failureReport |= (.[:-1]+"!")' "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
+cp "$FIXTURE/requests" "$FIXTURE/before-requests"
+invoke 2
+grep -q 'Certification changed' "$FIXTURE/stderr"
+cmp "$FIXTURE/before-restart" "$ledger"
+cmp "$FIXTURE/before-requests" "$FIXTURE/requests"
+[[ ! -e $receipt ]]
+jq "$reorderTests" "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
+invoke 0
+cmp "$FIXTURE/evidence" "$receipt"
+order api,api,client,client,demo
+jq -e --slurpfile before "$FIXTURE/before-restart" --slurpfile requests "$FIXTURE/requests" '
+  .attempts[3] as $retry | [$requests[]|select(.key==$retry.key)] as $sent |
+  ($sent|length)==2 and $sent[0]==$sent[1] and $retry.key==$before[0].attempts[3].key and
+  $retry.pins==$before[0].attempts[2].pins and .accepted.client.runId==$retry.runId and
+  .attempts[4].pins=={api:.accepted.api.sha,client:.accepted.client.sha}
+' "$ledger" >/dev/null
+echo 'PASS large rejections, compact repair prompts, accepted report replay and pinned retry after a lost reply'
 
 fixture budget
 touch "$FIXTURE/reject-always"
@@ -637,7 +731,8 @@ invoke 75
 cert=run-$(cat "$FIXTURE/certifications")
 sha=$(jq -r '.attempts[0].delivery.headRevision' "$FIXTURE/state/ledger.json")
 cp "$FIXTURE/$cert.status" "$FIXTURE/original-cert"
-jq '.status.terminalResult={status:"failed",reason:"missing_evidence"}' "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
+jq '.status.terminalResult={status:"failed",reason:"missing_evidence",context:{report:("x"*200000)}}' \
+  "$FIXTURE/original-cert" > "$FIXTURE/$cert.status"
 invoke 2
 cp "$FIXTURE/$cert.status" "$FIXTURE/recorded-failure"
 cp "$FIXTURE/original-cert" "$FIXTURE/$cert.status"

@@ -95,10 +95,10 @@ reject_failed() {
   ' "$ledger" >/dev/null || hold 'Expected the current open attempt'
   if [[ $reject != "$run" ]]; then
     read_status "$reject"
-    jq -e --argjson last "$last" '
+    jq -e --slurpfile last /dev/fd/3 '
       .status.phase=="finished" and .status.terminalResult.status=="failed" and
-      .status.terminalResult==$last.certification.terminal
-    ' <<<"$status" >/dev/null || hold 'Certification failure does not match the recorded terminal'
+      .status.terminalResult==$last[0].certification.terminal
+    ' 3<<<"$last" <<<"$status" >/dev/null || hold 'Certification failure does not match the recorded terminal'
     read_status "$run"
     admit_delivery
     [[ $prId == "$rejectPr" && $sha == "$rejectSha" ]] || hold 'Wrong delivered candidate'
@@ -110,11 +110,11 @@ reject_failed() {
   [[ $(jq .delivery <<<"$last") == null ]] || hold 'Expected an unconfirmed delivery'
   read_status "$run"
   check_source
-  jq -e --argjson last "$last" '
+  jq -e --slurpfile last /dev/fd/3 '
     .status.phase=="finished" and .status.metadata.deliveryReceipt==null and
     .status.terminalResult.status=="failed" and .status.terminalResult.reason=="delivery_unconfirmed" and
-    .status.terminalResult==$last.terminal
-  ' <<<"$status" >/dev/null || hold 'Native failure does not match the recorded terminal'
+    .status.terminalResult==$last[0].terminal
+  ' 3<<<"$last" <<<"$status" >/dev/null || hold 'Native failure does not match the recorded terminal'
   # Only the original #75 intent predates titles and input hashes and was
   # already synchronized. A managed failure never sets a new repair base.
   repairTip=$attemptBase
@@ -147,14 +147,25 @@ start_attempt() {
   case $stage in api) label=API ;; client) label=Client ;; demo) label=Demo ;; esac
   key="$(jq -r .milestone "$ledger")-$stage-$attempt"
   title="Haskell Responses SDK #5 — $label, attempt $attempt"
-  jq --arg stage "$stage" --argjson pins "$pins" \
-    --arg path "$state/evidence" --argjson previous "$last" --argjson preserve "$preserved" '
-    {task:(.task+"\nStage: "+$stage+"\nRequired upstream commits: "+($pins|tojson)+
-      "\nReview evidence directory: "+$path+
-      (if $previous==null then "" else "\nRepair the previous attempt. Inspect its reports and reuse its fetched changes where applicable. Previous attempt: "+($previous|tojson) end)+
+  # Read the previous attempt on stdin. Its ledger evidence survives receipt loss.
+  jq --slurpfile config "$config" --arg stage "$stage" --argjson pins "$pins" \
+    --arg state "$state" --arg head "$head" --argjson preserve "$preserved" '
+    def repair:
+      if .==null then "" else
+        (.delivery // .failedPR // .repairBase) as $pr |
+        "\nRepair the previous attempt \(.key) starting at \($head). Reuse its fetched changes where applicable."+
+        "\nThat attempt used base \(.base) and produced candidate \($pr.headRevision // $pr.sha) for PR #\($pr.pullRequestId)."+
+        (if .evidence!=null then
+           "\nRead the authoritative test and review reports from \($state)/ledger.json with this jq filter."+
+           "\n.attempts[] | select(.key == \(.key|tojson) and .runId == \(.runId|tojson)) | .evidence"+
+           "\nThe export at \($state)/evidence/\(.runId).json is a copy. Ignore it if missing or different."
+         else "\nRead the recorded failure for \(.runId) in \($state)/ledger.json." end)
+      end;
+    {task:($config[0].task+"\nStage: "+$stage+"\nRequired upstream commits: "+($pins|tojson)+
+      "\nReview evidence directory: "+$state+"/evidence"+repair+
       "\nDelivery clarification: work only in the managed worktree. Native delivery owns the generated PR to main. The coordinator maps the independently certified SHA to the numbered branch. Never push, merge or edit the campaign ledger."+
       (if $preserve==null then "" else " Preserve PR #"+$preserve.pullRequestId+" for the coordinator. Repair its defects, including the contract and failure reports in the evidence directory." end))}
-  ' "$config" > "$state/$key.input.json"
+  ' <<<"$last" > "$state/$key.input.json"
   edit --arg s "$stage" --arg key "$key" --arg base "$head" --argjson pins "$pins" \
     --arg title "$title" --arg hash "$(file_hash "$state/$key.input.json")" '
     .attempts += [{stage:$s,key:$key,title:$title,base:$base,pins:$pins,inputHash:$hash,open:true}]'
@@ -276,9 +287,8 @@ while :; do
     fi
     sourceBranch=$(managed_branch "$run")
     observe "$run"
-    terminal=$(jq -c '.status.terminalResult' <<<"$status")
-    update_attempt "$(jq -n --argjson t "$terminal" '{terminal:$t}')"
-    [[ $(jq -r .status <<<"$terminal") == succeeded ]] || hold "$stage/$run terminal failed; inspect before retry"
+    update_attempt "$(jq -c '{terminal:.status.terminalResult}' <<<"$status")"
+    [[ $(jq -r .terminal.status <<<"$last") == succeeded ]] || hold "$stage/$run terminal failed; inspect before retry"
     admit_delivery
     update_attempt "$(jq -n --argjson d "$delivery" --arg ref "$sourceBranch" '{delivery:$d,sourceBranch:$ref}')"
     certify

@@ -11,14 +11,25 @@ if [[ ${1:-} == --check ]]; then
 fi
 [[ $# == 6 || $# == 7 ]] || {
   echo 'Usage: export-receipt [--check SAVED_TERMINAL_JSON] DIRECTORY DELIVERY_ID CERTIFICATION_ID STAGE SHA PINS_JSON [RECORDED_EVIDENCE_JSON]' >&2
+  echo 'The saved terminal and recorded evidence may each be supplied as @FILE.' >&2
   exit 1
 }
+# Keep literal JSON for standalone callers. The launcher passes both records
+# by file descriptor because either can exceed the limit for one argument.
+records=()
+json_input() {
+  if [[ $2 == @* ]]; then records+=(--rawfile "$1" "${2#@}")
+  else records+=(--arg "$1" "$2")
+  fi
+}
+json_input prior "$prior"
+json_input recorded "${7-null}"
 dir=$1 run=$2 cert=$3 stage=$4 sha=$5 pins=$6
 [[ $run =~ ^[a-zA-Z0-9_-]+$ && $cert =~ ^[a-zA-Z0-9_-]+$ && $run != "$cert" && $sha =~ ^[0-9a-f]{40}$ ]]
 tmp=$(mktemp "$dir/.receipt.XXXXXXXX")
 trap 'rm -f -- "$tmp"' EXIT
 jq -se --arg run "$run" --arg cert "$cert" --arg s "$stage" --arg sha "$sha" \
-  --argjson pins "$pins" --argjson recorded "${7-null}" --argjson prior "$prior" '
+  --argjson pins "$pins" "${records[@]}" '
   def decision: .=="pass" or .=="reject";
   def report: type=="string" and test("\\S");
   def valid_terminal:
@@ -30,6 +41,7 @@ jq -se --arg run "$run" --arg cert "$cert" --arg s "$stage" --arg sha "$sha" \
         and all(.[]; (.verdict|decision) and (.report|report))) and
       (.contractDecision|decision) and (.contractReport|report) and
       (.failureDecision|decision) and (.failureReport|report))) catch false;
+  ($prior|fromjson) as $prior | ($recorded|fromjson) as $recorded |
   select(length==1) | .[0] |
   select(.runId==$cert and .status.phase=="finished" and .status.metadata.deliveryReceipt==null
     and (.status.terminalResult|valid_terminal)) |
