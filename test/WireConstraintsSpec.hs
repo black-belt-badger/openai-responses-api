@@ -30,6 +30,29 @@ spec = do
         socket fields = let body = object (("type" .= String "response.create") : fields)
                         in [accepts @R.ResponsesClientEvent body, accepts @R.BetaResponsesClientEvent body]
         video mode = "tools" .= [object ["type" .= String "video_read", "execution" .= String mode]]
+        readTool mode = object ["type" .= String "video_read", "execution" .= String mode]
+        reference mode = object ["type" .= String "input_video_reference", "execution" .= String mode,
+                                 (if mode == "client" then "video_id" else "file_id") .= String "file1"]
+        userVideo parts = object ["role" .= String "user", "content" .= parts]
+        allSix fields = let compact = object (("model" .= String "fixture") : fields)
+                        in http (object fields) ++ socket fields ++
+                           [accepts @R.CompactResponseMethodPublicBody compact, accepts @R.BetaCompactResponseMethodPublicBody compact]
+    it "matches every new video reference to the tool execution mode" $
+      forM_ [("server", "client"), ("client", "server")] $ \(mode, other) -> do
+        let matching = reference mode
+            check messages = allSix [video mode, "input" .= messages]
+        check [userVideo [matching]] `shouldBe` replicate 6 True
+        check [userVideo [matching], userVideo [matching, reference other]] `shouldBe` replicate 6 False
+    it "allows one video_read definition across create and compact routes" $
+      forM_ ["client", "server"] $ \second ->
+        allSix ["tools" .= [readTool "client", readTool second]] `shouldBe` replicate 6 False
+    it "requires explicit store=false and inline history for background video" $
+      forM_ ["server", "client"] $ \mode -> do
+        let body fields = object ([video mode, "input" .= [userVideo [reference mode]], "background" .= True] ++ fields)
+        http (body ["store" .= False]) `shouldBe` [True, True]
+        forM_ [[], ["store" .= True], ["store" .= Null],
+               ["store" .= False, "previous_response_id" .= String "resp_prior"]] $ \fields ->
+          http (body fields) `shouldBe` [False, False]
     it "checks discounted windows on stable and beta HTTP create" $ do
       let request window fields = object (("background_options" .= object ["completion_window" .= String window]) : fields)
       forM_ ["2h", "8h"] $ \window -> do

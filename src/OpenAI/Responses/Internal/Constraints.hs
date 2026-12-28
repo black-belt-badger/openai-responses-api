@@ -146,18 +146,34 @@ finalCompactionTrigger (Array items) = check (ordered (toList items)) "compactio
 finalCompactionTrigger _ = pure ()
 
 videoTools :: Bool -> Object -> Parser ()
-videoTools beta o = case KM.lookup "tools" o of
-  Just (Array tools) -> mapM_ checkTool tools
-  _ -> pure ()
+videoTools beta o = case [fields | tool@(Object fields) <- arrayField o "tools", tagOf tool == Just "video_read"] of
+  [] -> pure ()
+  [tool] -> do
+    let execution = KM.lookup "execution" tool
+    check (all ((== execution) . KM.lookup "execution") references)
+      "video_read and each new video reference must have matching execution"
+    when (KM.lookup "background" o == Just (Bool True)) $ do
+      check (KM.lookup "store" o == Just (Bool False)) "background video_read requires store=false"
+      check (not (supplied o "previous_response_id")) "background video_read requires inline history"
+    check (not (supplied o "conversation")) "video_read cannot be used with a conversation"
+    when (beta && execution == Just (String "server")) $
+      case KM.lookup "multi_agent" o of
+        Just (Object config) -> check (KM.lookup "enabled" config /= Just (Bool True))
+          "hosted video_read cannot use multi-agent mode"
+        _ -> pure ()
+  _ -> fail "video_read can only be supplied once"
   where
-    checkTool tool@(Object fields) | tagOf tool == Just "video_read" = do
-      check (not (supplied o "conversation")) "video_read cannot be used with a conversation"
-      when (beta && KM.lookup "execution" fields == Just (String "server")) $
-        case KM.lookup "multi_agent" o of
-          Just (Object config) -> check (KM.lookup "enabled" config /= Just (Bool True))
-            "hosted video_read cannot use multi-agent mode"
-          _ -> pure ()
-    checkTool _ = pure ()
+    arrayField fields key = case KM.lookup key fields of
+      Just (Array values) -> toList values
+      _ -> []
+    -- Inspect user input parts only. Tool results and extension payloads can
+    -- contain similarly shaped JSON that is outside this request constraint.
+    references =
+      [ fields | Object message <- arrayField o "input"
+      , KM.lookup "role" message == Just (String "user")
+      , KM.lookup "type" message `elem` [Nothing, Just (String "message")]
+      , part@(Object fields) <- arrayField message "content"
+      , tagOf part == Just "input_video_reference" ]
 
 -- Each endpoint field is optional, but the request must supply one of them.
 mcpEndpoint :: Object -> Parser ()

@@ -43,7 +43,10 @@ true, omit `stream` or set it to false, and use Standard processing.
 Set `service_tier` to `default` to request Standard explicitly. With `auto`
 or an omitted tier, the effective processing tier depends on the project.
 Place a `compaction_trigger` last in the input array. Use `video_read` outside
-Conversations. In beta multi-agent mode, use client execution for video reads.
+Conversations. Supply the tool once and give each new video reference the same
+execution mode as the tool. For background video reads, set `store` to false
+and send history inline, omitting `previous_response_id`. In beta multi-agent
+mode, use client execution for video reads.
 
 For the `text` options on create and token counting, start with
 `R.mkRequestResponseTextParam`. Set `R.requestResponseTextParamFormat` to
