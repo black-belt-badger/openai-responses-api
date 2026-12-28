@@ -1,4 +1,5 @@
-# Extend a PR-delivery graph using only the verified post-delivery revision.
+# A separate, delivery-free graph. Only graph state can supply the identity
+# fields in the result. Each decision comes from its own verifier signal.
 def field($type): {type:$type,required:true};
 def str: {kind:"string"};
 def rec($f): {kind:"record",fields:$f};
@@ -6,9 +7,9 @@ def optional($fields): $fields | map_values(.required=false);
 def binding($name): {target:[$name],value:{source:"state",path:[$name]}};
 def result($node;$channel;$path;$dest):
   {target:[$dest],value:{node:$node,channel:$channel,path:[$path]}};
-def context: {stage:field(str),pinsJson:field(str)};
+def context: {deliveryRunId:field(str),headRevision:field(str),stage:field(str),pinsJson:field(str)};
 def briefs: {contractBrief:field(str),failureBrief:field(str)};
-def inputs: (context + {headRevision:field(str),task:field(str)});
+def inputs: (context + {task:field(str)});
 def testResult: rec({name:field(str),verdict:field(str),report:field(str)});
 def outputs: {
   tests: field({kind:"array",items:testResult}),
@@ -32,8 +33,8 @@ def reviewer($role;$focus): {
   writeBindings:[result($role;"signal";"verdict";($role+"Decision")),
                  result($role;"out";"report";($role+"Report"))]
 };
-def tail($state;$done):
-  ($state.fields + optional(outputs)) as $fields |
+def certify:
+  (inputs + briefs + optional(outputs)) as $fields |
   {kind:"seq",name:"certify_candidate",state:rec($fields),promotedStatePaths:[],
    children:[requiredTests,
     {kind:"par",name:"receipt_reviews",join:{kind:"all"},state:rec($fields),
@@ -45,12 +46,6 @@ def tail($state;$done):
       branches:[{when:{kind:"any",guards:(["required_tests","contract","failure"]|map(
           {kind:"in",value:{source:"error",name:.,field:null},labels:["crash","malformed","refusal","timeout"]}))},
         node:{kind:"fail",name:"missing_evidence",reason:"missing_evidence"}}],
-      otherwise:($done | .output.fields += (context + outputs) |
-       .bindings += ((context + outputs)|keys|map(binding(.))))}]};
-if ([..|objects|select(.kind=="succeed" and .name=="done")]|length)!=1
-then error("Expected one PR success path") else . end |
-.initialInput.fields += (context + briefs) |
-walk(if type=="object" and has("state") and .state.kind=="record"
-     then .state.fields += (context + briefs) else . end) |
-walk(if type=="object" and .kind=="choice" and .otherwise.name=="done"
-     then .otherwise=tail(.state;.otherwise) else . end)
+      otherwise:{kind:"succeed",name:"done",output:rec(context + outputs),
+        bindings:((context + outputs)|keys|map(binding(.)))}}]};
+{profile,policy,initialInput:rec(inputs + briefs),root:certify}

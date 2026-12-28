@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Only for the launcher's atomic push. A missing destination has an all-zero
+# old ID. Git omits an already up-to-date destination from this list.
+set -euo pipefail
+updates=$(cat)
+expected=$(LC_ALL=C sort <<<"${RESPONSES_UPDATES:?}")
+actual=$(LC_ALL=C sort <<<"$updates")
+if [[ $actual != "$expected" ]]; then
+  echo 'Unexpected campaign ref update. Check the advertised branch tips.' >&2
+  exit 1
+fi
+
+# Preserve the checkout's existing hook and its right to veto publication.
+if [[ -x $RESPONSES_PRE_PUSH && ! $RESPONSES_PRE_PUSH -ef $0 ]]; then
+  exec "$RESPONSES_PRE_PUSH" "$@" <<<"$updates"
+fi

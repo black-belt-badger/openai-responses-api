@@ -2,20 +2,28 @@
 set -euo pipefail
 IFS=$'\n\t'
 here=$(cd "$(dirname "$0")" && pwd)
-name=responses-reviewed-v1
+source "$here/gates.sh"
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 zeroshot profile show "${1:-daedalus-default}" > "$tmp/base"
-jq -e '.runtime.nodes.deliver.kind=="git_delivery" and .runtime.nodes.acceptance.kind=="agent" and .runtime.nodes.code.kind=="agent"' "$tmp/base" >/dev/null
+# Keep the entire PR workflow, including delivery feedback and the exact native
+# success bindings. Extending this output causes delivery_unconfirmed.
+check_delivery_profile < "$tmp/base"
+jq '.graph' "$tmp/base" > "$tmp/delivery"
+jq '.runtime' "$tmp/base" > "$tmp/runtime"
 # Keep the executable outside all milestone checkouts at a content-addressed path.
 hash=$(sha256sum "$here/required-tests" | cut -d' ' -f1)
 dir="${XDG_DATA_HOME:-$HOME/.local/share}/responses-milestone/$hash"
 mkdir -p "$dir"
 install -m 755 "$here/required-tests" "$dir/required-tests.new"
 mv "$dir/required-tests.new" "$dir/required-tests"
-jq '.graph' "$tmp/base" | jq -f "$here/build.jq" > "$tmp/graph"
-jq --arg exe "$dir/required-tests" '.runtime |
-  .nodes.contract=(.nodes.acceptance + {sessionScope:"execution"}) |
-  .nodes.failure=(.nodes.code + {sessionScope:"execution"}) |
-  .nodes.required_tests={kind:"script",command:[$exe]}' "$tmp/base" > "$tmp/runtime"
-zeroshot profile set "$name" --graph "$tmp/graph" --runtime-config "$tmp/runtime"
+jq -f "$here/build.jq" "$tmp/delivery" > "$tmp/certify"
+jq --arg exe "$dir/required-tests" '
+  .nodes = {
+    contract:(.nodes.acceptance + {sessionScope:"execution"}),
+    failure:(.nodes.code + {sessionScope:"execution"}),
+    required_tests:{kind:"script",command:[$exe]}} |
+  .activeMemory={repository:false,graph:false} | .globalAgents={postmortem:{enabled:false}}
+' "$tmp/runtime" > "$tmp/review-runtime"
+zeroshot profile set responses-certify-v1 --graph "$tmp/certify" --runtime-config "$tmp/review-runtime"
+zeroshot profile set responses-reviewed-v1 --graph "$tmp/delivery" --runtime-config "$tmp/runtime"
