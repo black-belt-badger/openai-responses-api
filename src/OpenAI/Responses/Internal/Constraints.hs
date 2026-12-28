@@ -391,36 +391,52 @@ videoTools beta request = do
         check (not (supplied request "previous_response_id")) "background video_read requires inline history"
       check (not (supplied request "conversation")) "video_read cannot be used with a conversation"
 
--- Only earlier inline calls provide context here. A continuation can supply
--- an output without replaying its call.
+-- Only earlier inline items provide context here. A continuation can supply
+-- an output without replaying its call or the metadata for its source.
 validateReadFrames :: [Value] -> Parser ()
-validateReadFrames = walk KM.empty
+validateReadFrames = walk KM.empty KM.empty KM.empty
   where
-    walk calls (item@(Object fields) : rest)
+    walk calls metadataCalls durations (item@(Object fields) : rest)
       | Just (String callId) <- KM.lookup "call_id" fields =
           let key = Key.fromText callId
           in case tagOf item of
+            Just "video_metadata_call"
+              | isClient fields
+              , Just source <- videoKey fields ->
+                  walk calls (KM.insert key source metadataCalls) durations rest
+              | otherwise -> walk calls (KM.delete key metadataCalls) durations rest
+            Just "video_metadata_call_output"
+              | not (isServer fields) -- Omitted execution defaults to client.
+              , Just source <- KM.lookup key metadataCalls
+              , Just (Object metadata) <- KM.lookup "output" fields
+              , Just (Number duration) <- KM.lookup "duration_seconds" metadata ->
+                  walk calls metadataCalls (KM.insert source duration durations) rest
             Just "video_read_call"
               | isClient fields
               , Just (Number start) <- KM.lookup "start_seconds" fields
               , Just (Number end) <- KM.lookup "end_seconds" fields ->
                   let framesRequested = String "frames" `elem` arrayField fields "modalities"
-                  in walk (KM.insert key (start, end, framesRequested) calls) rest
-              | otherwise -> walk (KM.delete key calls) rest
+                      call = (start, end, framesRequested, videoKey fields)
+                  in walk (KM.insert key call calls) metadataCalls durations rest
+              | otherwise -> walk (KM.delete key calls) metadataCalls durations rest
             Just "video_read_call_output"
               | isClient fields
-              , Just (start, end, framesRequested) <- KM.lookup key calls
+              , Just (start, end, framesRequested, source) <- KM.lookup key calls
               , Just (Object media) <- KM.lookup "output" fields -> do
                   let frames = arrayField media "frames"
+                      cappedEnd = maybe end (min end) (source >>= (`KM.lookup` durations))
                   when framesRequested $
                     check (not (null frames)) "client video media requires at least one requested frame"
-                  mapM_ (checkTimestamp start end) frames
-                  walk calls rest
-            _ -> walk calls rest
-    walk calls (_ : rest) = walk calls rest
-    walk _ [] = pure ()
+                  mapM_ (checkTimestamp start cappedEnd) frames
+                  walk calls metadataCalls durations rest
+            _ -> walk calls metadataCalls durations rest
+    walk calls metadataCalls durations (_ : rest) = walk calls metadataCalls durations rest
+    walk _ _ _ [] = pure ()
 
     isClient fields = KM.lookup "execution" fields == Just (String "client")
+    videoKey fields = case KM.lookup "video_id" fields of
+      Just (String source) -> Just (Key.fromText source)
+      _ -> Nothing
     checkTimestamp start end (Object frame)
       | Just (Number timestamp) <- KM.lookup "timestamp_seconds" frame =
           check (start <= timestamp && timestamp < end)

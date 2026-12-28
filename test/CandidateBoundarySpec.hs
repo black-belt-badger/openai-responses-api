@@ -130,6 +130,37 @@ spec = do
     rejectsVideo [frameCall, videoResult [2,4]] "outside the requested interval"
     rejectsVideo [frameCall, videoResult [5]] "outside the requested interval"
     rejectsVideo [videoCall "client" "c" ["audio"], videoResult [4]] "outside the requested interval"
+  let metadataCall source = object
+        ["type" .= String "video_metadata_call", "call_id" .= String "metadata",
+         "id" .= String "vmc_fixture", "execution" .= String "client", "video_id" .= String source]
+      metadataOutput fields output = object
+        (["type" .= String "video_metadata_call_output", "call_id" .= String "metadata",
+          "output" .= output] ++ fields)
+      clipMetadata duration = object
+        ["width" .= (1 :: Int), "height" .= (1 :: Int), "duration_seconds" .= (duration :: Int),
+         "source_fps" .= (1 :: Int), "has_audio" .= False]
+      clientMetadata = metadataOutput [] (clipMetadata 3)
+      replayedMetadata = metadataOutput
+        ["id" .= String "vmco_fixture", "execution" .= String "client"] (clipMetadata 3)
+  it "caps the exclusive frame end at earlier client metadata on all six routes" $ do
+    let readWith output frames = [metadataCall "clip", output, frameCall, videoResult frames]
+        outside = "outside the requested interval"
+    acceptsVideo (readWith clientMetadata [2])
+    rejectsVideo (readWith clientMetadata [2,3]) outside
+    rejectsVideo (readWith (metadataOutput [] (clipMetadata 2)) [3]) outside
+    rejectsVideo (readWith replayedMetadata [3]) outside
+    rejectsVideo (readWith (metadataOutput [] (clipMetadata 8)) [4]) outside
+    rejectsVideo [metadataCall "clip", frameCall, clientMetadata, videoResult [3]] outside
+  it "uses only earlier correlated client duration evidence on all six routes" $ do
+    let readFrames = [frameCall, videoResult [3]]
+    acceptsVideo (metadataCall "other" : clientMetadata : readFrames)
+    acceptsVideo readFrames
+    acceptsVideo (clientMetadata : readFrames)
+    acceptsVideo (clientMetadata : metadataCall "clip" : readFrames)
+    acceptsVideo (metadataCall "clip" : readFrames ++ [clientMetadata])
+    acceptsVideo (metadataCall "clip" : metadataOutput [] (String "unreadable") : readFrames)
+    acceptsVideo (metadataCall "clip" :
+      metadataOutput ["execution" .= String "server"] (clipMetadata 3) : readFrames)
   it "requires nonempty frames in correlated client media on all six routes" $ do
     let missingFrames = "client video media requires at least one requested frame"
         audio = object ["audio_url" .= String "data:audio/wav;base64,AAA="]
