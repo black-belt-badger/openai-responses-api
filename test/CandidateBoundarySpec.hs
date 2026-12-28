@@ -41,12 +41,27 @@ sixRouteErrors fields =
     compact = object (("model" .= String "fixture") : fields)
 
 videoResult :: [Int] -> Value
-videoResult seconds =
-  object ["type" .= String "video_read_call_output", "call_id" .= String "c", "execution" .= String "client",
-          "status" .= String "completed", "output" .= object ["frames" .= map frame seconds]]
+videoResult = videoOutput "client" "c" . videoFrames
+
+videoFrames :: [Int] -> Value
+videoFrames seconds = object ["frames" .= map frame seconds]
   where
     frame n = object ["timestamp_seconds" .= n, "image_url" .= String
       "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aESsAAAAASUVORK5CYII="]
+
+videoOutput :: T.Text -> T.Text -> Value -> Value
+videoOutput execution callId output =
+  object ["type" .= String "video_read_call_output", "call_id" .= callId, "execution" .= execution,
+          "status" .= String "completed", "output" .= output]
+
+videoCall :: T.Text -> T.Text -> [T.Text] -> Value
+videoCall execution callId modalities =
+  object ["type" .= String "video_read_call", "call_id" .= callId, "execution" .= execution,
+          "id" .= String "vrc_fixture", "status" .= String "completed", source .= String "clip",
+          "start_seconds" .= (2 :: Int), "end_seconds" .= (4 :: Int), "modalities" .= modalities,
+          "frames" .= object ["fps" .= (1 :: Int)]]
+  where
+    source = if execution == "server" then "file_id" else "video_id"
 
 configChange :: Value -> Value
 configChange remove = object ["type" .= String "configuration_update", "tools" .= object
@@ -103,6 +118,63 @@ spec = do
     sixRoutes ["input" .= [videoResult [1,0]]] `shouldBe` replicate 6 False
   it "rejects duplicate frame timestamps" $
     sixRoutes ["input" .= [videoResult [1,1]]] `shouldBe` replicate 6 False
+  let frameCall = videoCall "client" "c" ["frames"]
+      videoInput items = ["input" .= items]
+      acceptsVideo items = sixRoutes (videoInput items) `shouldBe` replicate 6 True
+      rejectsVideo items message =
+        map (maybe False (isInfixOf message)) (sixRouteErrors (videoInput items))
+          `shouldBe` replicate 6 True
+  it "checks every correlated client frame against the half-open interval on all six routes" $ do
+    acceptsVideo [frameCall, videoResult [2,3]]
+    rejectsVideo [frameCall, videoResult [1,2]] "outside the requested interval"
+    rejectsVideo [frameCall, videoResult [2,4]] "outside the requested interval"
+    rejectsVideo [frameCall, videoResult [5]] "outside the requested interval"
+    rejectsVideo [videoCall "client" "c" ["audio"], videoResult [4]] "outside the requested interval"
+  let metadataCall source = object
+        ["type" .= String "video_metadata_call", "call_id" .= String "metadata",
+         "id" .= String "vmc_fixture", "execution" .= String "client", "video_id" .= String source]
+      metadataOutput fields output = object
+        (["type" .= String "video_metadata_call_output", "call_id" .= String "metadata",
+          "output" .= output] ++ fields)
+      clipMetadata duration = object
+        ["width" .= (1 :: Int), "height" .= (1 :: Int), "duration_seconds" .= (duration :: Int),
+         "source_fps" .= (1 :: Int), "has_audio" .= False]
+      clientMetadata = metadataOutput [] (clipMetadata 3)
+      replayedMetadata = metadataOutput
+        ["id" .= String "vmco_fixture", "execution" .= String "client"] (clipMetadata 3)
+  it "caps the exclusive frame end at earlier client metadata on all six routes" $ do
+    let readWith output frames = [metadataCall "clip", output, frameCall, videoResult frames]
+        outside = "outside the requested interval"
+    acceptsVideo (readWith clientMetadata [2])
+    rejectsVideo (readWith clientMetadata [2,3]) outside
+    rejectsVideo (readWith (metadataOutput [] (clipMetadata 2)) [3]) outside
+    rejectsVideo (readWith replayedMetadata [3]) outside
+    rejectsVideo (readWith (metadataOutput [] (clipMetadata 8)) [4]) outside
+    rejectsVideo [metadataCall "clip", frameCall, clientMetadata, videoResult [3]] outside
+  it "uses only earlier correlated client duration evidence on all six routes" $ do
+    let readFrames = [frameCall, videoResult [3]]
+    acceptsVideo (metadataCall "other" : clientMetadata : readFrames)
+    acceptsVideo readFrames
+    acceptsVideo (clientMetadata : readFrames)
+    acceptsVideo (clientMetadata : metadataCall "clip" : readFrames)
+    acceptsVideo (metadataCall "clip" : readFrames ++ [clientMetadata])
+    acceptsVideo (metadataCall "clip" : metadataOutput [] (String "unreadable") : readFrames)
+    acceptsVideo (metadataCall "clip" :
+      metadataOutput ["execution" .= String "server"] (clipMetadata 3) : readFrames)
+  it "requires nonempty frames in correlated client media on all six routes" $ do
+    let missingFrames = "client video media requires at least one requested frame"
+        audio = object ["audio_url" .= String "data:audio/wav;base64,AAA="]
+    rejectsVideo [frameCall, videoResult []] missingFrames
+    rejectsVideo [frameCall, videoOutput "client" "c" (object ["frames" .= Null])] missingFrames
+    rejectsVideo [videoCall "client" "c" ["frames", "audio"],
+                  videoOutput "client" "c" (object ["audio" .= audio])] missingFrames
+  it "preserves diagnostics, unpaired outputs, request order and hosted replay on all six routes" $ do
+    acceptsVideo [frameCall, videoOutput "client" "c" (String "unreadable")]
+    acceptsVideo [frameCall, videoOutput "client" "other" (videoFrames [4])]
+    acceptsVideo [videoResult []]
+    acceptsVideo [videoResult [4], frameCall]
+    acceptsVideo [videoCall "client" "c" ["audio"], videoResult []]
+    acceptsVideo [videoCall "server" "c" ["frames"], videoOutput "server" "c" (videoFrames [4])]
   let finished payload = map ($ payload) [stableSseFinished, betaSseFinished, stableSocketFinished, betaSocketFinished]
   it "projects a clean completion on SSE and WebSockets" $
     finished (completion Null) `shouldBe` replicate 4 True
