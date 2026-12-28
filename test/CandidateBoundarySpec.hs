@@ -285,6 +285,18 @@ spec = do
     request ["allowed_tools" .= names, readPolicy False] `shouldBe` replicate 6 False
     request ["allowed_tools" .= readScope True, "require_approval" .= object
       ["never" .= readScope False]] `shouldBe` replicate 6 False
+  it "keeps the sibling of a removed dummy MCP method active until separately removed" $ do
+    let mcp fields = object (["type" .= String "mcp", "server_label" .= String "fixture"] ++ fields)
+        server = mcp ["server_url" .= String "https://example.invalid",
+                      "allowed_tools" .= [String "dummy_a", String "dummy_b"]]
+        update fields = object ["type" .= String "configuration_update", "tools" .= object fields]
+        remove name = update ["remove" .= [mcp ["name" .= String name]]]
+        hosted = update ["add" .= [object ["definition" .= object
+          ["type" .= String "video_read", "execution" .= String "server"]]]]
+        errors changes = sixRouteErrors ["tools" .= [server], "input" .= (changes ++ [hosted])]
+        handoff = maybe False (isInfixOf "hosted video_read cannot use a client-handoff tool")
+    map handoff (errors [remove "dummy_a", remove "dummy_a"]) `shouldBe` replicate 6 True
+    errors [remove "dummy_a", remove "dummy_b"] `shouldBe` replicate 6 Nothing
   it "applies MCP method removals in order before enabling hosted video across all six routes" $ do
     let mcp label fields = object (["type" .= String "mcp", "server_label" .= String label] ++ fields)
         server fields = mcp "catalog" (("server_url" .= String "https://example.invalid/mcp") : fields)

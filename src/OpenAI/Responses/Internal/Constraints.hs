@@ -284,16 +284,18 @@ mcpMethodReference ref@(Object fields) | tagOf ref == Just "mcp" = selectorField
 mcpMethodReference _ = Nothing
 
 removeActiveTool :: ActiveTool -> Value -> Maybe ActiveTool
-removeActiveTool tool ref
-  | not (overlappingTools (activeValue tool) ref) = Just tool
-removeActiveTool (ActiveMcp tool methods) ref
-  | Just name <- mcpMethodReference ref = Just (ActiveMcp tool (exclude name methods))
+removeActiveTool active@(ActiveMcp server methods) ref
+  | not (overlappingTools server ref) = Just active
+  | Just name <- mcpMethodReference ref = Just (ActiveMcp server (exclude name methods))
+  | otherwise = Nothing -- A matching server reference with no method removes the server.
   where
     exclude name (NamedMethods names) = NamedMethods (filter (/= name) names)
     exclude name scope@(DiscoveredExcept excluded)
       | includesMethod scope name = DiscoveredExcept (name : excluded)
       | otherwise = scope
-removeActiveTool _ _ = Nothing
+removeActiveTool active@(ActiveTool tool) ref
+  | sameTool tool ref = Nothing
+  | otherwise = Just active
 
 resolveToolReference :: [Value] -> Value -> ActiveTool
 resolveToolReference known ref@(Object selector)
