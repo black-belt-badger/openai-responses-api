@@ -326,8 +326,11 @@ applyToolUpdate known active update = (known', next)
     remove tools ref = mapMaybe (`removeActiveTool` ref) tools
 
 videoTools :: Bool -> Object -> Parser ()
-videoTools beta request = validateActive activeInitial >>= walk False initial activeInitial (arrayField request "input")
+videoTools beta request = do
+  validateReadFrames input
+  validateActive activeInitial >>= walk False initial activeInitial input
   where
+    input = arrayField request "input"
     initial = map definitionTool (arrayField request "tools")
     activeInitial = map activate initial
     walk _ _ _ [] _ = pure ()
@@ -387,6 +390,42 @@ videoTools beta request = validateActive activeInitial >>= walk False initial ac
         check (KM.lookup "store" request == Just (Bool False)) "background video_read requires store=false"
         check (not (supplied request "previous_response_id")) "background video_read requires inline history"
       check (not (supplied request "conversation")) "video_read cannot be used with a conversation"
+
+-- Only earlier inline calls provide context here. A continuation can supply
+-- an output without replaying its call.
+validateReadFrames :: [Value] -> Parser ()
+validateReadFrames = walk KM.empty
+  where
+    walk calls (item@(Object fields) : rest)
+      | Just (String callId) <- KM.lookup "call_id" fields =
+          let key = Key.fromText callId
+          in case tagOf item of
+            Just "video_read_call"
+              | isClient fields
+              , Just (Number start) <- KM.lookup "start_seconds" fields
+              , Just (Number end) <- KM.lookup "end_seconds" fields ->
+                  let framesRequested = String "frames" `elem` arrayField fields "modalities"
+                  in walk (KM.insert key (start, end, framesRequested) calls) rest
+              | otherwise -> walk (KM.delete key calls) rest
+            Just "video_read_call_output"
+              | isClient fields
+              , Just (start, end, framesRequested) <- KM.lookup key calls
+              , Just (Object media) <- KM.lookup "output" fields -> do
+                  let frames = arrayField media "frames"
+                  when framesRequested $
+                    check (not (null frames)) "client video media requires at least one requested frame"
+                  mapM_ (checkTimestamp start end) frames
+                  walk calls rest
+            _ -> walk calls rest
+    walk calls (_ : rest) = walk calls rest
+    walk _ [] = pure ()
+
+    isClient fields = KM.lookup "execution" fields == Just (String "client")
+    checkTimestamp start end (Object frame)
+      | Just (Number timestamp) <- KM.lookup "timestamp_seconds" frame =
+          check (start <= timestamp && timestamp < end)
+            "video frame timestamp is outside the requested interval"
+    checkTimestamp _ _ _ = pure () -- The frame decoder checks the field's shape.
 
 -- Each endpoint field is optional, but the request must supply one of them.
 mcpEndpoint :: Object -> Parser ()
