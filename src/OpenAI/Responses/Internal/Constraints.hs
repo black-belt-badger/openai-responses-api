@@ -273,7 +273,16 @@ videoTools beta request = validateActive initial >>= walk False initial initial 
         pure execution
       _ -> fail "video_read can only be supplied once"
 
+    -- Count the wire representation, including prefixes and escape characters.
+    mediaBytes = foldl' (\total url -> total + fromIntegral (BS.length (TE.encodeUtf8 url))) (0 :: Integer)
+      [ url | Object item <- arrayField request "input"
+      , key <- ["content", "output"], part@(Object media) <- arrayField item key
+      , (kind, field) <- [("input_image", "image_url"), ("input_audio", "audio_url")]
+      , tagOf part == Just kind
+      , Just (String url) <- [KM.lookup field media], "data:" `T.isPrefixOf` T.stripStart url ]
+
     validateVideoRequest tools execution = do
+      check (mediaBytes < 512 * 1024 * 1024) "inline video request media must be below 512 MiB"
       when (execution == Just (String "server")) $ do
         check (not (any requiresHandoff tools)) "hosted video_read cannot use a client-handoff tool"
         case KM.lookup "multi_agent" request of

@@ -1056,7 +1056,7 @@ instance FromJSON CustomToolCallOutputOutput where
 data CustomToolCallOutput = CustomToolCallOutput
   { customToolCallOutputId :: Optional Text
   , customToolCallOutputCallId :: Text
-  , customToolCallOutputCaller :: Optional (Maybe ToolCallCallerParam)
+  , customToolCallOutputCaller :: Optional (Maybe ToolCallCaller)
   , customToolCallOutputOutput :: CustomToolCallOutputOutput
   , customToolCallOutputExtra :: Object
   } deriving (Eq, Show)
@@ -1093,7 +1093,7 @@ instance FromJSON CustomToolCallOutputResourceOutput where
 data CustomToolCallOutputResource = CustomToolCallOutputResource
   { customToolCallOutputResourceId :: Text
   , customToolCallOutputResourceCallId :: Text
-  , customToolCallOutputResourceCaller :: Optional (Maybe ToolCallCallerParam)
+  , customToolCallOutputResourceCaller :: Optional (Maybe ToolCallCaller)
   , customToolCallOutputResourceOutput :: CustomToolCallOutputResourceOutput
   , customToolCallOutputResourceStatus :: FunctionCallOutputStatusEnum
   , customToolCallOutputResourceCreatedBy :: Optional Text
@@ -1596,7 +1596,7 @@ data FunctionToolCallOutput = FunctionToolCallOutput
   , functionToolCallOutputCallId :: Optional Text
   , functionToolCallOutputName :: Optional Text
   , functionToolCallOutputNamespace :: Optional Text
-  , functionToolCallOutputCaller :: Optional (Maybe ToolCallCallerParam)
+  , functionToolCallOutputCaller :: Optional (Maybe ToolCallCaller)
   , functionToolCallOutputOutput :: FunctionToolCallOutputOutput
   , functionToolCallOutputStatus :: Optional FunctionToolCallOutputStatus
   , functionToolCallOutputExtra :: Object
@@ -1642,7 +1642,7 @@ data FunctionToolCallOutputResource = FunctionToolCallOutputResource
   , functionToolCallOutputResourceCallId :: Optional Text
   , functionToolCallOutputResourceName :: Optional Text
   , functionToolCallOutputResourceNamespace :: Optional Text
-  , functionToolCallOutputResourceCaller :: Optional (Maybe ToolCallCallerParam)
+  , functionToolCallOutputResourceCaller :: Optional (Maybe ToolCallCaller)
   , functionToolCallOutputResourceOutput :: FunctionToolCallOutputResourceOutput
   , functionToolCallOutputResourceStatus :: FunctionCallOutputStatusEnum
   , functionToolCallOutputResourceCreatedBy :: Optional Text

@@ -222,3 +222,26 @@ spec = do
         stream (eventBody "response.queued" timed) `shouldBe` replicate 4 False
         stream (eventBody "response.completed" timed) `shouldBe` replicate 4 True
       _ -> expectationFailure "expected completion fixture with response object"
+  it "requires in-progress event snapshots to agree with the envelope" $ do
+    event <- either fail pure (eitherDecode @Value (completion Null))
+    case event of
+      Object envelope | Just (Object response) <- KM.lookup "response" envelope -> do
+        let actual status = let body = Object (KM.insert "type" (String "response.in_progress") $
+                                  KM.insert "response" (Object (KM.insert "status" (String status) response)) envelope)
+                            in [accepts @R.ResponseStreamEvent body, accepts @R.BetaResponseStreamEvent body,
+                                accepts @R.ResponsesServerEvent body, accepts @R.BetaResponsesServerEvent body]
+        actual "in_progress" `shouldBe` replicate 4 True
+        actual "completed" `shouldBe` replicate 4 False
+      _ -> expectationFailure "expected completion fixture with response object"
+  it "distinguishes omitted and explicit null legacy response status" $ do
+    let body fields = object (["id" .= String "resp", "output" .= ([] :: [Value])] ++ fields)
+    accepts @Legacy.TextResponse (body []) `shouldBe` True
+    accepts @Legacy.TextResponse (body ["status" .= Null]) `shouldBe` False
+  it "limits combined inline media in video-read inputs" $ do
+    let url = "data:image/png;base64," <> T.replicate (20 * 1024 * 1024) "A"
+        image = object ["type" .= String "input_image", "image_url" .= String url, "detail" .= String "auto"]
+        tool = object ["type" .= String "video_read", "execution" .= String "client"]
+        body count = object ["tools" .= [tool], "input" .=
+                     [object ["role" .= String "user", "content" .= replicate count image]]]
+    accepts @R.CreateResponse (body 1) `shouldBe` True
+    accepts @R.CreateResponse (body 26) `shouldBe` False

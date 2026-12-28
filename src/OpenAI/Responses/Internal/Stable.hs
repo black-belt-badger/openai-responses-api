@@ -1135,6 +1135,7 @@ instance ToJSON ResponseInProgressEvent where
     ]
 instance FromJSON ResponseInProgressEvent where
   parseJSON = withObject "ResponseInProgressEvent" $ \o -> do
+    terminalStatus o "in_progress"
     literal o "type" "response.in_progress"
     ResponseInProgressEvent <$> o .: "response"
       <*> o .: "sequence_number"

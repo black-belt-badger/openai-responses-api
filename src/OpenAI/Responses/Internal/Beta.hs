@@ -2425,6 +2425,7 @@ instance ToJSON BetaResponseInProgressEvent where
     ]
 instance FromJSON BetaResponseInProgressEvent where
   parseJSON = withObject "BetaResponseInProgressEvent" $ \o -> do
+    terminalStatus o "in_progress"
     literal o "type" "response.in_progress"
     BetaResponseInProgressEvent <$> field o "agent"
       <*> o .: "response"

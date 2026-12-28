@@ -429,6 +429,9 @@ class Generator:
             checks.append("Constraints.lineage o")
         if base in ("CreateResponse", "CreateResponseProperties", "ResponsesClientEventResponseCreate", "CompactResponseMethodPublicBody"):
             checks.append("Constraints.videoTools " + ("True" if name.startswith("Beta") else "False") + " o")
+        if base in ("FunctionToolCallOutput", "FunctionToolCallOutputResource",
+                    "CustomToolCallOutput", "CustomToolCallOutputResource"):
+            field_types.setdefault("caller", "Maybe ToolCallCaller")
         if base == "ResponseConfigurationUpdateItemParam":
             checks.append("Constraints.configurationUpdate o")
         if base in ("IncrementalToolUpdateParam", "RequestIncrementalToolUpdateParam"):
@@ -480,8 +483,8 @@ class Generator:
             req.remove("strict")
         if base == "CompactResource":
             req.remove("safety_identifier")
-        if base in ("ResponseCompletedEvent", "ResponseIncompleteEvent", "ResponseFailedEvent", "ResponseQueuedEvent"):
-            status = base.removeprefix("Response").removesuffix("Event").lower()
+        if base in ("ResponseCompletedEvent", "ResponseIncompleteEvent", "ResponseFailedEvent", "ResponseQueuedEvent", "ResponseInProgressEvent"):
+            status = "in_progress" if base == "ResponseInProgressEvent" else base.removeprefix("Response").removesuffix("Event").lower()
             checks.append(f'terminalStatus o "{status}"')
         if base in ("MCPApprovalResponse", "MCPApprovalResponseResource"):
             req.discard("request_id")  # Dangling sibling of approval_request_id.

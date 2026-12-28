@@ -1077,7 +1077,7 @@ data BetaCustomToolCallOutput = BetaCustomToolCallOutput
   { betaCustomToolCallOutputAgent :: Optional (Maybe BetaAgentTag)
   , betaCustomToolCallOutputId :: Optional Text
   , betaCustomToolCallOutputCallId :: Text
-  , betaCustomToolCallOutputCaller :: Optional (Maybe ToolCallCallerParam)
+  , betaCustomToolCallOutputCaller :: Optional (Maybe ToolCallCaller)
   , betaCustomToolCallOutputOutput :: BetaCustomToolCallOutputOutput
   , betaCustomToolCallOutputExtra :: Object
   } deriving (Eq, Show)
@@ -1117,7 +1117,7 @@ data BetaCustomToolCallOutputResource = BetaCustomToolCallOutputResource
   { betaCustomToolCallOutputResourceAgent :: Optional (Maybe BetaAgentTag)
   , betaCustomToolCallOutputResourceId :: Text
   , betaCustomToolCallOutputResourceCallId :: Text
-  , betaCustomToolCallOutputResourceCaller :: Optional (Maybe ToolCallCallerParam)
+  , betaCustomToolCallOutputResourceCaller :: Optional (Maybe ToolCallCaller)
   , betaCustomToolCallOutputResourceOutput :: BetaCustomToolCallOutputResourceOutput
   , betaCustomToolCallOutputResourceStatus :: FunctionCallOutputStatusEnum
   , betaCustomToolCallOutputResourceCreatedBy :: Optional Text
@@ -1631,7 +1631,7 @@ data BetaFunctionToolCallOutput = BetaFunctionToolCallOutput
   , betaFunctionToolCallOutputCallId :: Optional Text
   , betaFunctionToolCallOutputName :: Optional Text
   , betaFunctionToolCallOutputNamespace :: Optional Text
-  , betaFunctionToolCallOutputCaller :: Optional (Maybe ToolCallCallerParam)
+  , betaFunctionToolCallOutputCaller :: Optional (Maybe ToolCallCaller)
   , betaFunctionToolCallOutputOutput :: BetaFunctionToolCallOutputOutput
   , betaFunctionToolCallOutputStatus :: Optional BetaFunctionToolCallOutputStatus
   , betaFunctionToolCallOutputExtra :: Object
@@ -1680,7 +1680,7 @@ data BetaFunctionToolCallOutputResource = BetaFunctionToolCallOutputResource
   , betaFunctionToolCallOutputResourceCallId :: Optional Text
   , betaFunctionToolCallOutputResourceName :: Optional Text
   , betaFunctionToolCallOutputResourceNamespace :: Optional Text
-  , betaFunctionToolCallOutputResourceCaller :: Optional (Maybe ToolCallCallerParam)
+  , betaFunctionToolCallOutputResourceCaller :: Optional (Maybe ToolCallCaller)
   , betaFunctionToolCallOutputResourceOutput :: BetaFunctionToolCallOutputResourceOutput
   , betaFunctionToolCallOutputResourceStatus :: FunctionCallOutputStatusEnum
   , betaFunctionToolCallOutputResourceCreatedBy :: Optional Text
