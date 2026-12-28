@@ -146,7 +146,7 @@ spec = do
                             (KM.insert "error" Null response))
             stream = Object (KM.insert "response" interrupted envelope)
         map (\body -> [accepts @R.Response body, accepts @R.BetaResponse body, accepts @Legacy.Response body])
-          [Object response, interrupted] `shouldBe` replicate 2 (replicate 3 False)
+          [Object response, interrupted] `shouldBe` [[False, False, False], [False, False, True]]
         [accepts @R.ResponseStreamEvent stream, accepts @R.BetaResponseStreamEvent stream,
          accepts @R.ResponsesServerEvent stream, accepts @R.BetaResponsesServerEvent stream]
           `shouldBe` replicate 4 False
@@ -245,6 +245,11 @@ spec = do
                      [object ["role" .= String "user", "content" .= replicate count image]]]
     accepts @R.CreateResponse (body 1) `shouldBe` True
     accepts @R.CreateResponse (body 26) `shouldBe` False
+  it "preserves the legacy projection of incomplete_details with omitted or null status" $ do
+    let body fields = object (["id" .= String "resp_probe", "output" .= ([] :: [Value]),
+                              "incomplete_details" .= object []] ++ fields)
+    map (fromJSON @Legacy.TextResponse . body) [[], ["status" .= Null], ["status" .= String "completed"]]
+      `shouldBe` replicate 3 (Success (Legacy.TextResponse "resp_probe" []))
   it "excludes MCP tools that require approval from hosted video requests" $ do
     let hosted = object ["type" .= String "video_read", "execution" .= String "server"]
         mcp policy = object (["type" .= String "mcp", "server_label" .= String "fixture",
@@ -255,6 +260,12 @@ spec = do
     request [] `shouldBe` replicate 6 False
     request ["require_approval" .= object ["always" .= object ["tool_names" .= [String "lookup"]]]]
       `shouldBe` replicate 6 False
+    let names = [String "lookup"]
+        exemptions n = "require_approval" .= object ["never" .= object ["tool_names" .= n]]
+    request ["allowed_tools" .= names, exemptions names] `shouldBe` replicate 6 True
+    request ["allowed_tools" .= object ["tool_names" .= names], exemptions names] `shouldBe` replicate 6 True
+    request ["allowed_tools" .= names, exemptions [String "search"]] `shouldBe` replicate 6 False
+    request [exemptions names] `shouldBe` replicate 6 False
   it "validates returned function audio on HTTP, SSE and WebSockets" $ do
     event <- either fail pure (eitherDecode @Value (completion Null))
     case event of

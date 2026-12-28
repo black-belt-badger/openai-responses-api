@@ -218,8 +218,19 @@ requiresHandoff tool@(Object fields) = case tagOf tool of
   tag -> tag `elem` map Just ["function", "custom", "namespace", "computer", "computer_use_preview", "apply_patch"]
   where
     coversAll filters = case KM.lookup "never" filters of
-      Just (Object scope) -> not (supplied scope "tool_names" || supplied scope "read_only")
+      Just (Object scope) ->
+        subset allowedNames (toolNames scope)
+          && maybe True (\readOnly -> allowedReadOnly == Just readOnly) (selectorField scope "read_only")
       _ -> False
+    (allowedNames, allowedReadOnly) = case KM.lookup "allowed_tools" fields of
+      Just (Array names) -> (Just (toList names), Nothing)
+      Just (Object scope) -> (toolNames scope, selectorField scope "read_only")
+      _ -> (Nothing, Nothing)
+    toolNames scope = case KM.lookup "tool_names" scope of
+      Just (Array names) -> Just (toList names)
+      _ -> Nothing
+    subset _ Nothing = True
+    subset allowed (Just exempt) = maybe False (all (`elem` exempt)) allowed
 requiresHandoff _ = False
 
 -- References can restore a previously disabled definition, including its
