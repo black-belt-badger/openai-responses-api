@@ -5,20 +5,30 @@
 -- Invoked by tools/responses.py --examples, using only the frozen document.
 module Main (main) where
 
-import Control.Monad (forM_)
+import Control.Monad (unless, when)
 import Data.Aeson (FromJSON, ToJSON, Value, eitherDecode, fromJSON, toJSON)
 import qualified Data.Aeson as JSON
 import qualified Data.ByteString.Lazy as B
 import qualified OpenAI.Responses as R
-import Test.Hspec
+import System.Exit (die)
+import System.IO (hPutStrLn, stderr)
 
 main :: IO ()
 main = do
   fixtures <- either fail pure . eitherDecode =<< B.getContents
-  hspec $ forM_ (zip [1 :: Int ..] fixtures) $ \(number, (valid, typ, name, value)) ->
-    it (unwords [show number, typ, name]) (checkExample typ valid value)
+  when (null fixtures) (die "empty fixture set")
+  let failures =
+        [ unwords [show number, typ, name ++ ":", reason]
+        | (number, (valid, typ, name, value)) <- zip [1 :: Int ..] fixtures
+        , Left reason <- [checkExample typ valid value]
+        ]
+      positives = length [() | (True, _, _, _) <- fixtures]
+      negatives = length fixtures - positives
+  mapM_ (hPutStrLn stderr) failures
+  putStrLn $ show positives ++ " positive, " ++ show negatives ++ " negative fixtures checked"
+  unless (null failures) (die (show (length failures) ++ " fixture(s) failed"))
 
-checkExample :: String -> Bool -> Value -> Expectation
+checkExample :: String -> Bool -> Value -> Either String ()
 checkExample typ = case typ of
   "CreateResponse" -> verify @R.CreateResponse
   "BetaCreateResponse" -> verify @R.BetaCreateResponse
@@ -52,11 +62,13 @@ checkExample typ = case typ of
   "OutputMessageContent" -> verify @R.OutputMessageContent
   "ReturnedInputContent" -> verify @R.ReturnedInputContent
   "OutputContent" -> verify @R.OutputContent
-  _ -> \_ _ -> expectationFailure ("unmapped public type " ++ typ)
+  _ -> \_ _ -> Left ("unmapped public type " ++ typ)
 
-verify :: forall a. (FromJSON a, ToJSON a) => Bool -> Value -> Expectation
+verify :: forall a. (FromJSON a, ToJSON a) => Bool -> Value -> Either String ()
 verify valid value = case fromJSON @a value of
-  JSON.Error err | valid -> expectationFailure err
+  JSON.Error err | valid -> Left err
                  | otherwise -> pure ()
-  JSON.Success parsed | valid -> toJSON parsed `shouldBe` value
-                      | otherwise -> expectationFailure "accepted malformed known variant"
+  JSON.Success parsed
+    | not valid -> Left "accepted malformed known variant"
+    | toJSON parsed == value -> Right ()
+    | otherwise -> Left ("round-trip mismatch: expected " ++ show value ++ ", got " ++ show (toJSON parsed))
