@@ -8,6 +8,7 @@ import Data.Aeson
 import Data.Aeson.Types (Parser)
 import qualified Data.Aeson.KeyMap as KM
 import Data.Text (Text)
+import qualified Data.Text as T
 import OpenAI.Responses.Internal.Wire (completionFields)
 
 data TextRequest = TextRequest { model :: Text, input :: Text } deriving (Eq, Show)
@@ -36,10 +37,18 @@ data ServiceError = ServiceError { errorCode :: Maybe Text, errorMessage :: Text
 instance FromJSON ServiceError where
   parseJSON = withObject "Service error" $ \o -> ServiceError <$> o .:? "code" <*> o .: "message"
 
+-- Legacy projections ignore incomplete details unless they supply a reason.
+legacyCompletionFields :: Object -> Text -> Parser ()
+legacyCompletionFields o
+  | Just (Object details) <- KM.lookup "incomplete_details" o
+  , Just (String reason) <- KM.lookup "reason" details
+  , not (T.null (T.strip reason)) = completionFields o
+  | otherwise = completionFields (KM.delete "incomplete_details" o)
+
 instance FromJSON Response where
   parseJSON = withObject "Response" $ \o -> do
     status <- o .: "status"
-    completionFields (KM.delete "incomplete_details" o) status
+    legacyCompletionFields o status
     state <- case status of
       "completed" -> pure Completed
       "incomplete" -> do
@@ -81,6 +90,8 @@ instance FromJSON TextResponse where
     -- Legacy text callers also treat explicit null as an omitted status.
     status <- o .:? "status" :: Parser (Maybe Text)
     r <- case status of
-      Nothing -> completionFields (KM.delete "incomplete_details" o) "completed" *> (Response <$> o .: "id" <*> pure Completed <*> parseOutput o)
+      Nothing -> do
+        legacyCompletionFields o "completed"
+        Response <$> o .: "id" <*> pure Completed <*> parseOutput o
       Just _ -> parseJSON (Object o)
     either fail pure (completedText r)
