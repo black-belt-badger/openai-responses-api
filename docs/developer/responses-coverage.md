@@ -38,7 +38,8 @@ the dangling names discussed below. The digest is the first 16 hex characters of
 of the sorted JSON row source. It covers details like formats, numeric constraints, defaults
 and inline schema changes. The full file hash protects the pin.
 
-`--examples` uses Hspec against the built public package. At this pin there are 293
+`--examples` checks every generated fixture against the built public package, independently
+of Hspec dry-run and filter settings. An empty fixture set fails. At this pin there are 293
 positive checks, including JSON extracted from curl request bodies, JSON successes, SSE data,
 shared HTTP errors, component examples and matching socket payloads. A payload used
 on two transports is checked twice. Another 482 negative checks supply only the
