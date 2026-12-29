@@ -17,7 +17,14 @@ lock_state() {
   mkdir -p "$state/evidence"
 }
 edit() { jq -e "$@" "$ledger" > "$state/new" && mv "$state/new" "$ledger"; }
-budget() { (( $(date +%s) < $(jq -r .deadline "$ledger") )) || hold 'time budget exhausted'; }
+# Relative seconds for GNU timeout/sleep, measured against the persisted absolute
+# deadline. Keep the fractional part so a last poll cannot gain a whole second.
+remaining_wait() {
+  jq -er --argjson cap "${1:-null}" '
+    .deadline - now | select(. > 0) | [., ($cap // .)] | min
+  ' "$ledger" || hold 'time budget exhausted'
+}
+budget() { remaining_wait >/dev/null; }
 update_attempt() {
   # Together the terminal and its evidence can exceed the size of one argument.
   edit --arg k "$key" --rawfile data /dev/stdin '(.attempts[]|select(.key==$k)) += ($data|fromjson)' <<<"$1"
@@ -78,11 +85,20 @@ submit() {
     hold "No submission receipt for $4"
 }
 read_status() {
-  status=$(zeroshot status "$1" 9>&-)
+  local remaining rc
+  remaining=$(remaining_wait) || return $?
+  # Only terminate this local status query. The recorded worker runs detached.
+  status=$(timeout --signal=KILL "$remaining" zeroshot status "$1" 9>&-) || {
+    rc=$?
+    budget
+    return "$rc"
+  }
   jq -se --arg id "$1" '
     length==1 and (.[0] | .runId==$id and
       (.partId | type=="string" and test("\\S")) and .partId==.currentPartId)
   ' <<<"$status" >/dev/null || hold "Wrong status receipt for $1"
+  # The CLI can exit on time while the coordinator receives its reply late.
+  budget
 }
 valid_failure_terminal() {
   jq -e '.status=="failed" and .output==null and
@@ -94,14 +110,15 @@ validate_failure() {
     hold 'Incomplete or inconsistent native failure'
 }
 observe() {
-  local phase
+  local phase delay
   while :; do
-    budget
     read_status "$1"
     phase=$(jq -r .status.phase <<<"$status")
     case $phase in
       finished) return ;;
-      running|queued|starting|finalizing) sleep "$pollSeconds" 9>&- ;;
+      running|queued|starting|finalizing)
+        delay=$(remaining_wait "$pollSeconds") || return $?
+        sleep "$delay" 9>&- ;;
       *) hold "$stage/$1 is $phase; inspect and resume" ;;
     esac
   done

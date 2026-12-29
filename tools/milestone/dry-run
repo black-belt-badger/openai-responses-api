@@ -94,6 +94,9 @@ if [[ ${1:-} == --replay ]]; then
   exit
 fi
 
+source "$here/check-deadline.sh"
+if [[ ${1:-} == --deadline ]]; then exit 0; fi
+
 fixture handoff
 invoke 0
 order api,client,demo
