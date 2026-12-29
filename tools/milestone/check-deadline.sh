@@ -20,6 +20,11 @@ if [[ $1 == status ]]; then
   if flock -n "$FIXTURE/state/lock" true; then exit 90; fi
   case $DEADLINE_CASE in
     stall) trap '' TERM; exec sleep 30 ;;
+    inherited)
+      sleep 30 &
+      cat "$FIXTURE/$2.status"
+      touch "$FIXTURE/reply-written"
+      exit 0 ;;
     poll) jq '.status={phase:"running"}' "$FIXTURE/$2.status"; exit ;;
     late)
       # The CLI finishes on time. Delay only the coordinator consuming its reply.
@@ -60,6 +65,7 @@ STUB
   else
     [[ $(cat "$FIXTURE/status-ids") == "$run" ]]
   fi
+  if [[ $mode == inherited ]]; then [[ -e $FIXTURE/reply-written ]]; fi
   flock -n "$FIXTURE/state/lock" true
   cmp "$FIXTURE/before" "$ledger"
   # The same expired ledger stays on hold without polling or submitting again.
@@ -71,7 +77,7 @@ STUB
   flock -n "$FIXTURE/state/lock" true
   echo "PASS $mode: hold $((held_at - deadline * 1000)) ms after deadline, unlocked ledger and original run on resume"
 )
-for deadline_case in stall late poll expired; do check_deadline "$deadline_case"; done
+for deadline_case in inherited stall late poll expired; do check_deadline "$deadline_case"; done
 
 fixture deadline-timely
 touch "$FIXTURE/suspended"

@@ -88,7 +88,10 @@ read_status() {
   local remaining rc
   remaining=$(remaining_wait) || return $?
   # Only terminate this local status query. The recorded worker runs detached.
-  status=$(timeout --signal=KILL "$remaining" zeroshot status "$1" 9>&-) || {
+  # A CLI child can keep stdout open after the CLI exits. Keep the EOF reader
+  # inside the timed process group and preserve the CLI's exit status.
+  status=$(timeout --signal=KILL "$remaining" bash -o pipefail -c \
+    'zeroshot status "$1" | cat' _ "$1" 9>&-) || {
     rc=$?
     budget
     return "$rc"
