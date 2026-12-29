@@ -16,7 +16,9 @@ jobs:
           stack-version: '3.11.1'
           enable-stack: true
           cabal-update: false
-      - run: stack --system-ghc test
+      - name: Use the setup GHC for all Stack invocations
+        run: stack config set system-ghc --global true
+      - run: stack test
       - name: Verify the standalone fixture checker
         run: python3 tools/test_fixture_checker.py
       - run: git diff --exit-code -- openai-responses-api.cabal stack.yaml.lock
