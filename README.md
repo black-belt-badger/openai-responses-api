@@ -29,6 +29,10 @@ using the returned response and call IDs.
 See the [user guide](docs/user/README.md), [coverage and snapshot checks](docs/developer/responses-coverage.md)
 and [SDK comparison](docs/developer/sdk-comparison.md).
 The earlier `TextRequest`, `Response` and `completedText` interface remains in
-`OpenAI.Responses.API`.
+`OpenAI.Responses.API`. Its JSON decoders reject a completed response when
+`incomplete_details.reason` contains nonblank text, including an unfamiliar
+reason. Omitted, null and empty details remain compatible. The same rule
+applies when `TextResponse` infers completion from an omitted or null status.
+An explicitly incomplete `Response` still exposes its reason and partial output.
 
 The [milestone launcher](docs/developer/milestone-launcher.md) coordinates the three SDK repositories. Run `tools/milestone/dry-run` for its offline qualification.

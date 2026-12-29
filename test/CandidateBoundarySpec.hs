@@ -228,7 +228,7 @@ spec = do
                             (KM.insert "error" Null response))
             stream = Object (KM.insert "response" interrupted envelope)
         map (\body -> [accepts @R.Response body, accepts @R.BetaResponse body, accepts @Legacy.Response body])
-          [Object response, interrupted] `shouldBe` [[False, False, False], [False, False, True]]
+          [Object response, interrupted] `shouldBe` replicate 2 (replicate 3 False)
         [accepts @R.ResponseStreamEvent stream, accepts @R.BetaResponseStreamEvent stream,
          accepts @R.ResponsesServerEvent stream, accepts @R.BetaResponsesServerEvent stream]
           `shouldBe` replicate 4 False
@@ -327,11 +327,24 @@ spec = do
                      [object ["role" .= String "user", "content" .= replicate count image]]]
     accepts @R.CreateResponse (body 1) `shouldBe` True
     accepts @R.CreateResponse (body 26) `shouldBe` False
-  it "preserves the legacy projection of incomplete_details with omitted or null status" $ do
-    let body fields = object (["id" .= String "resp_probe", "output" .= ([] :: [Value]),
-                              "incomplete_details" .= object []] ++ fields)
-    map (fromJSON @Legacy.TextResponse . body) [[], ["status" .= Null], ["status" .= String "completed"]]
-      `shouldBe` replicate 3 (Success (Legacy.TextResponse "resp_probe" []))
+  it "accepts legacy completions with no meaningful incomplete reason" $ do
+    let body fields = object (["id" .= String "resp", "output" .= ([] :: [Value])] ++ fields)
+        completed = ["status" .= String "completed"]
+        details = map (pure . ("incomplete_details" .=))
+          [Null, object [], object ["reason" .= Null], object ["reason" .= String "  "]]
+    mapM_ (\fields -> do
+      fromJSON @Legacy.Response (body (completed ++ fields))
+        `shouldBe` Success (Legacy.Response "resp" Legacy.Completed [])
+      map (fromJSON @Legacy.TextResponse . body . (++ fields)) [completed, [], ["status" .= Null]]
+        `shouldBe` replicate 3 (Success (Legacy.TextResponse "resp" []))) ([] : details)
+  it "rejects meaningful incomplete reasons for explicit and implied legacy completion" $ do
+    let body reason status = object (["id" .= String "resp", "output" .= ([] :: [Value]),
+              "incomplete_details" .= object ["reason" .= String reason]] ++ status)
+        completed = ["status" .= String "completed"]
+    mapM_ (\reason -> do
+      accepts @Legacy.Response (body reason completed) `shouldBe` False
+      map (accepts @Legacy.TextResponse . body reason) [completed, [], ["status" .= Null]]
+        `shouldBe` replicate 3 False) ["max_output_tokens", "steered", "future_reason"]
   it "excludes MCP tools that require approval from hosted video requests" $ do
     let hosted = object ["type" .= String "video_read", "execution" .= String "server"]
         mcp policy = object (["type" .= String "mcp", "server_label" .= String "fixture",
