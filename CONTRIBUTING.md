@@ -10,6 +10,9 @@ See [GitHub’s issue branch documentation](https://docs.github.com/en/issues/tr
 
 Edit package.yaml and regenerate the Cabal file with Stack. Run `stack test` and `bash .agents/commands/check-patch.sh`. Name Hspec modules *Spec.hs and export spec. Tests run offline after dependencies have been installed.
 
+Stack enables the Cabal `strict` flag. See the [API source release
+checks](docs/developer/api-source-release.md) for unpacked archive verification.
+
 ## Agree on scope and record evidence
 
 Use the [Haskell working agreement v1](.agents/workflow-v1.md) and the

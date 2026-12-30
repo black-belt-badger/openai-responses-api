@@ -68,7 +68,14 @@ qualify() (
   mkdir -p "$dir/api/src" "$dir/api/test"
   cd "$dir/api"
   git init -q -b 1-disposable
-  cp "$repo"/{stack.yaml,stack.yaml.lock} .
+  # Reuse the locked toolchain. Package flags in the API project do not
+  # apply to this standalone receipt-probe project.
+  ruby -ryaml -e '
+    config = YAML.safe_load_file(ARGV.fetch(0))
+    puts YAML.dump(config.slice("snapshot", "compiler", "require-stack-version"))
+  ' "$repo/stack.yaml" > stack.yaml
+  printf 'packages:\n  - .\n' >> stack.yaml
+  cp "$repo/stack.yaml.lock" .
   printf '.stack-work/\n*.cabal\n' > .gitignore
   cat > package.yaml <<'YAML'
 name: receipt-probe
