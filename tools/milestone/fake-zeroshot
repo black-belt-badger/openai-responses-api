@@ -7,6 +7,10 @@ IFS=$'\n\t'
 here=$(dirname "$(realpath "$0")")
 if [[ ${0##*/} == gh ]]; then
   [[ $1 == api && $2 == --hostname && $3 == github.com ]]
+  if [[ $4 =~ ^repos/fixture/(api|client)/actions/runs/([0-9]+)$ ]]; then
+    cat "$FIXTURE/${BASH_REMATCH[1]}-${BASH_REMATCH[2]}.ci"
+    exit
+  fi
   [[ $4 =~ ^repos/([^/]+/[^/]+)/pulls(/([0-9]+))?$ ]]
   repo=${BASH_REMATCH[1]} number=${BASH_REMATCH[3]}
   stage=$(jq -er --arg repo "$repo" '.stages | to_entries[] | select(.value.repository==$repo) | .key' "$FIXTURE/config.json")

@@ -153,7 +153,7 @@ verify_pr() {
   git -C "$cwd" merge-base --is-ancestor "$ancestor" "$revision" || hold "Unrelated PR #$id history"
 }
 # Called only on a fresh status for the pinned delivery run.
-admit_delivery() {
+read_delivery_receipt() {
   check_source
   delivery=$(jq -ec --arg repo "$repository" '
     select(.status.phase=="finished" and .status.terminalResult.status=="succeeded" and
@@ -172,6 +172,9 @@ admit_delivery() {
     (.delivery==null or .delivery==$native[0].status.metadata.deliveryReceipt) and
     (.sourceBranch==null or .sourceBranch==$ref)
   ' 3<<<"$status" <<<"$last" >/dev/null || hold "Delivery changed for $run"
+}
+admit_delivery() {
+  read_delivery_receipt
   verify_pr "$prId" "$sourceBranch" "$sha" "$attemptBase"
 }
 # After admission, commit the pair together. A legacy launcher could have

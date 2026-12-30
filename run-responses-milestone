@@ -5,8 +5,10 @@ IFS=$'\n\t'
 umask 077
 profiles="$(cd "$(dirname "$0")" && pwd)/tools/milestone/profile"
 source "$profiles/gates.sh"
+verifyOnly=false
+if [[ ${1:-} == --verify-merged ]]; then verifyOnly=true; shift; fi
 reject='' noPR=false
-if [[ ${1:-} == --reject-failed ]]; then
+if [[ $verifyOnly == false && ${1:-} == --reject-failed ]]; then
   reject=${2:-}
   [[ $reject =~ ^[a-zA-Z0-9_-]+$ ]] || die 'Invalid failed run ID'
   if [[ $# == 5 && $3 == --no-pr ]]; then
@@ -18,8 +20,18 @@ if [[ ${1:-} == --reject-failed ]]; then
   fi
 fi
 [[ $# == 2 && $1 != --reject-failed ]] ||
-  die 'Usage: ./run-responses-milestone [--reject-failed RUN_ID (PR_NUMBER SHA | --no-pr)] CONFIG.json STATE-DIRECTORY'
+  die 'Usage: ./run-responses-milestone [--verify-merged | --reject-failed RUN_ID (PR_NUMBER SHA | --no-pr)] CONFIG.json STATE-DIRECTORY'
 config=$(realpath "$1")
+import=$(jq -c '.mergedUpstreams' "$config")
+if [[ $import != null ]]; then
+  jq -e 'keys==["ciRuns","ledger","sha256"] and (.ledger|startswith("/")) and
+    (.sha256|test("^[0-9a-f]{64}$")) and (.ciRuns|keys==["api","client"]) and
+    all(.ciRuns[]; type=="string" and test("^[1-9][0-9]*$"))' <<<"$import" >/dev/null ||
+    die 'Invalid mergedUpstreams configuration'
+  archive=$(realpath -e "$(jq -r .ledger <<<"$import")")
+  [[ $(realpath -m "$2/ledger.json") != "$archive" ]] || die 'Use separate successor state'
+fi
+[[ $verifyOnly == false || $import != null ]] || die '--verify-merged requires mergedUpstreams'
 lock_state "$2"
 profile=$(jq -er .profile "$config")
 case $profile in
@@ -57,6 +69,7 @@ load_stage() {
   origin=$(jq -r .origin <<<"$data")
   git -C "$cwd" check-ref-format --branch "$branch" >/dev/null
   check_origin
+  if [[ $import != null && $1 != demo ]]; then return; fi
   [[ $(git -C "$cwd" branch --show-current) == "$branch" ]] || die "Wrong checkout branch for $1"
   preserved=$(jq -c --arg s "$1" '.preserved[$s]' "$ledger")
 }
@@ -233,6 +246,70 @@ verify_accepted() (
   passed || hold "No longer approved by $cert"
 )
 
+# Revalidate both immutable upstreams before recording either or submitting Demo.
+verify_merged_upstreams() (
+  local snapshot stage last run cert accepted originalPins='{}' sourceBranch attemptBase
+  snapshot=$(mktemp "$state/.archive.XXXXXXXX")
+  trap 'rm -f -- "$snapshot"' EXIT
+  cp -- "$archive" "$snapshot"
+  [[ $(file_hash "$snapshot") == "$(jq -r .sha256 <<<"$import")" ]] || hold 'Archived ledger digest changed'
+  jq -e '.accepted|keys==["api","client"]' "$snapshot" >/dev/null || hold 'Expected only accepted API and Client receipts'
+  for stage in api client; do
+    load_stage "$stage"
+    accepted=$(jq -ec --arg s "$stage" '.accepted[$s]' "$snapshot")
+    last=$(jq -ec --arg s "$stage" --argjson a "$accepted" --argjson pins "$originalPins" '
+      [.attempts[]|select(.stage==$s and .runId==$a.runId)] | select(length==1) | first |
+      select(.disposition=="accepted" and .open==false and .pins==$pins and
+        .delivery.headRevision==$a.sha and .certification.runId==$a.certificationRunId and
+        .terminal!=null and .certification.terminal!=null and .evidence!=null)' "$snapshot") ||
+      hold "Missing accepted $stage attempt"
+    run=$(jq -er .runId <<<"$accepted")
+    cert=$(jq -er .certificationRunId <<<"$accepted")
+    attemptBase=$(jq -er .base <<<"$last")
+    sourceBranch=$(managed_branch "$run")
+    read_status "$run"
+    read_delivery_receipt
+    verify_merged_pr
+    read_status "$cert"
+    export_certification
+    passed || hold "Historical $stage certification rejected"
+    originalPins=$(jq -c --arg s "$stage" --arg sha "$sha" '.+{($s):$sha}' <<<"$originalPins")
+  done
+  if jq -e 'has("mergedUpstreams")' "$ledger" >/dev/null; then
+    jq -e --argjson source "$import" --slurpfile old "$snapshot" '
+      .mergedUpstreams==$source and (.accepted|{api,client})==$old[0].accepted' "$ledger" >/dev/null ||
+      hold 'Imported receipt identity changed'
+  else
+    jq -e '.attempts==[] and .accepted=={}' "$ledger" >/dev/null || hold 'Import requires fresh successor state'
+    edit --argjson source "$import" --slurpfile old "$snapshot" '
+      .mergedUpstreams=$source | .accepted=$old[0].accepted'
+  fi
+)
+
+verify_merged_pr() {
+  local pr ci
+  pr=$(gh api --hostname github.com "repos/$repository/pulls/$prId" 9>&-) || hold "Cannot verify merged PR #$prId"
+  jq -se --arg repo "$repository" --arg id "$prId" --arg head "$sha" --arg ref "$sourceBranch" --arg landed "$base" '
+    length==1 and (first | .number==($id|tonumber) and .state=="closed" and .merged==true and
+      .html_url==("https://github.com/"+$repo+"/pull/"+$id) and
+      .base.repo.full_name==$repo and .base.ref=="main" and .head.repo.full_name==$repo and
+      .head.ref==$ref and .head.sha==$head and .merge_commit_sha==$landed)' <<<"$pr" >/dev/null ||
+    hold "Wrong merged PR for $stage"
+  git -C "$cwd" fetch -q --no-tags origin refs/heads/main ||
+    hold "Cannot fetch $stage main"
+  git -C "$cwd" merge-base --is-ancestor "$base" FETCH_HEAD &&
+    git -C "$cwd" merge-base --is-ancestor "$attemptBase" "$sha" &&
+    git -C "$cwd" merge-base --is-ancestor "$sha" "$base" &&
+    [[ $(git -C "$cwd" rev-parse "$sha^{tree}") == "$(git -C "$cwd" rev-parse "$base^{tree}")" ]] || hold "Changed history or tree for $stage"
+  ci=$(jq -er --arg s "$stage" '.ciRuns[$s]' <<<"$import")
+  gh api --hostname github.com "repos/$repository/actions/runs/$ci" 9>&- |
+    jq -se --arg repo "$repository" --arg ci "$ci" --arg landed "$base" '
+      length==1 and (first | (.id|tostring)==$ci and .repository.full_name==$repo and
+        .path==".github/workflows/ci.yml" and .event=="push" and .head_branch=="main" and
+        .head_sha==$landed and .status=="completed" and .conclusion=="success")' >/dev/null ||
+    hold "Missing successful landed push CI for $stage"
+}
+
 # Match the pre-push protocol's complete set of updates, including the old
 # object IDs advertised for this connection. Git checks those IDs again when
 # the server commits the atomic transaction.
@@ -255,7 +332,13 @@ push_campaign() {
 # ordinary fast-forward push. A crash can leave only the local FF outstanding.
 publish() {
   local remote localHead upstream
+  if [[ $import != null ]]; then verify_merged_upstreams; fi
   for upstream in $(jq -r 'keys[]' <<<"$originalPins"); do
+    if [[ $import != null ]]; then
+      jq -e --arg s "$upstream" --argjson pins "$originalPins" '.accepted[$s].sha==$pins[$s]' "$ledger" >/dev/null ||
+        hold "Changed imported $upstream pin"
+      continue
+    fi
     load_stage "$upstream"
     [[ $(remote_head) == "$(jq -r --arg u "$upstream" '.[$u]' <<<"$originalPins")" ]] ||
       hold "Upstream $upstream changed during certification. Restart to repin."
@@ -278,7 +361,12 @@ publish() {
 }
 
 # Verify every untouched checkout before the first submission.
+if [[ $import != null ]]; then
+  verify_merged_upstreams
+  if "$verifyOnly"; then jq '{mergedUpstreams,accepted}' "$ledger"; exit 0; fi
+fi
 for s in "${stages[@]}"; do
+  if [[ $import != null && $s != demo ]]; then continue; fi
   load_stage "$s"
   if jq -e --arg s "$s" 'all(.attempts[]; .stage!=$s)' "$ledger" >/dev/null; then
     clean_at "$base"
@@ -288,6 +376,10 @@ done
 while :; do
   pins='{}'
   for stage in "${stages[@]}"; do
+    if [[ $import != null && $stage != demo ]]; then
+      pins=$(jq -c --arg s "$stage" --argjson pins "$pins" '$pins+{($s):.accepted[$s].sha}' "$ledger")
+      continue
+    fi
     load_stage "$stage"
     head=$(remote_head)
     accepted=$(jq -r --arg s "$stage" '.accepted[$s].sha // empty' "$ledger")

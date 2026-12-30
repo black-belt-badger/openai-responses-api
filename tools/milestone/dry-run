@@ -94,6 +94,10 @@ if [[ ${1:-} == --replay ]]; then
   exit
 fi
 
+if [[ $# == 0 || $1 == --merged ]]; then
+  ( source "$here/check-merged.sh" )
+  if [[ ${1:-} == --merged ]]; then exit 0; fi
+fi
 source "$here/check-deadline.sh"
 if [[ ${1:-} == --deadline ]]; then exit 0; fi
 
