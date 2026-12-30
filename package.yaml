@@ -1,11 +1,38 @@
 name: openai-responses-api
-version: 0.1.0.0
+version: 0.2.0.0
 license: MIT
 github: black-belt-badger/openai-responses-api
 synopsis: Typed HTTP, streaming and WebSocket messages for the Responses API
+description: >
+  Pure request builders and JSON codecs for stable and beta OpenAI Responses
+  API operations over HTTP, server-sent events and WebSockets.
+category: Web
+maintainer: https://github.com/black-belt-badger/openai-responses-api/issues
+tested-with: GHC == 9.10.3
+extra-source-files:
+  - README.md
+  - docs/user/Example.hs
+  - docs/user/README.md
+  - docs/developer/api-source-release.md
+  - docs/developer/responses-coverage.md
+  - docs/developer/responses-inventory.tsv
+  - docs/developer/sdk-comparison.md
+  - stack.yaml
+  - stack.yaml.lock
+  - tools/CheckExamples.hs
+  - tools/responses.py
+  - tools/test_fixture_checker.py
+flags:
+  strict:
+    description: Treat compiler warnings as errors during development
+    manual: true
+    default: false
 dependencies:
-  - base >= 4.20 && < 5
-ghc-options: -Wall -Werror
+  - base >= 4.20 && < 4.21
+ghc-options: -Wall
+when:
+  - condition: flag(strict)
+    ghc-options: -Werror
 library:
   source-dirs: src
   exposed-modules:
@@ -14,24 +41,24 @@ library:
     - OpenAI.Responses.Types
     - OpenAI.Responses.HTTP
   dependencies:
-    - aeson
-    - base64-bytestring
-    - bytestring
-    - http-types
-    - network-uri
-    - scientific
-    - text
-    - time
+    - aeson >= 2.2 && < 2.3
+    - base64-bytestring >= 1.2 && < 1.3
+    - bytestring >= 0.12 && < 0.13
+    - http-types >= 0.12 && < 0.13
+    - network-uri >= 2.6 && < 2.7
+    - scientific >= 0.3.8 && < 0.4
+    - text >= 2.1 && < 2.2
+    - time >= 1.12 && < 1.13
 tests:
   openai-responses-api-spec:
     main: Spec.hs
     source-dirs: test
     dependencies:
       - openai-responses-api
-      - hspec
-      - aeson
-      - bytestring
-      - text
-      - QuickCheck
+      - hspec >= 2.11 && < 2.12
+      - aeson >= 2.2 && < 2.3
+      - bytestring >= 0.12 && < 0.13
+      - text >= 2.1 && < 2.2
+      - QuickCheck >= 2.15 && < 2.16
     build-tools:
-      - hspec-discover:hspec-discover
+      - hspec-discover:hspec-discover >= 2.11 && < 2.12

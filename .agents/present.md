@@ -36,6 +36,12 @@ Stack tests use synthetic data. The [coverage guide](../docs/developer/responses
 additional offline snapshot checks and known limits. Hosted interoperability and
 package publication remain unverified.
 
+The [source release candidate](../docs/developer/api-source-release.md) for
+#111 is version `0.2.0.0`, based on `4c0fe71`. The development and CI
+Stack project enables strict compiler warnings. A default Cabal build
+keeps warnings enabled and allows them. Certification and publication
+are separate from the local archive checks.
+
 The repository also owns the cross-repository milestone launcher. Its dry-run suite uses only local disposable Git remotes and a fake ZeroShot command. See the [launcher contract](../docs/developer/milestone-launcher.md).
 
 Pending delivery for #5, the launcher checks the main upstream and canonical responses-reviewed-v1 PR profile on every submission, including recovery. It checks GitHub and fetched history, then uses responses-certify-v1 for immutable tests and two independent reviewer verdicts. Only a certified revision may advance the numbered branch and preserved repair PR from their verified tips. Explicit rejection preserves the original synchronized #75 mapping and records new unconfirmed PRs as evidence only, even on a stage's first attempt. The operator guide covers recovery and the real PR probe. SDK execution and full provider qualification remain separate operator actions.

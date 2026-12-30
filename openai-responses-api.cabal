@@ -5,17 +5,40 @@ cabal-version: 1.12
 -- see: https://github.com/sol/hpack
 
 name:           openai-responses-api
-version:        0.1.0.0
+version:        0.2.0.0
 synopsis:       Typed HTTP, streaming and WebSocket messages for the Responses API
+description:    Pure request builders and JSON codecs for stable and beta OpenAI Responses API operations over HTTP, server-sent events and WebSockets.
+category:       Web
 homepage:       https://github.com/black-belt-badger/openai-responses-api#readme
 bug-reports:    https://github.com/black-belt-badger/openai-responses-api/issues
+maintainer:     https://github.com/black-belt-badger/openai-responses-api/issues
 license:        MIT
 license-file:   LICENSE
 build-type:     Simple
+tested-with:
+    GHC == 9.10.3
+extra-source-files:
+    README.md
+    docs/user/Example.hs
+    docs/user/README.md
+    docs/developer/api-source-release.md
+    docs/developer/responses-coverage.md
+    docs/developer/responses-inventory.tsv
+    docs/developer/sdk-comparison.md
+    stack.yaml
+    stack.yaml.lock
+    tools/CheckExamples.hs
+    tools/responses.py
+    tools/test_fixture_checker.py
 
 source-repository head
   type: git
   location: https://github.com/black-belt-badger/openai-responses-api
+
+flag strict
+  description: Treat compiler warnings as errors during development
+  manual: True
+  default: False
 
 library
   exposed-modules:
@@ -37,18 +60,20 @@ library
       Paths_openai_responses_api
   hs-source-dirs:
       src
-  ghc-options: -Wall -Werror
+  ghc-options: -Wall
   build-depends:
-      aeson
-    , base >=4.20 && <5
-    , base64-bytestring
-    , bytestring
-    , http-types
-    , network-uri
-    , scientific
-    , text
-    , time
+      aeson ==2.2.*
+    , base ==4.20.*
+    , base64-bytestring ==1.2.*
+    , bytestring ==0.12.*
+    , http-types ==0.12.*
+    , network-uri ==2.6.*
+    , scientific >=0.3.8 && <0.4
+    , text ==2.1.*
+    , time ==1.12.*
   default-language: Haskell2010
+  if flag(strict)
+    ghc-options: -Werror
 
 test-suite openai-responses-api-spec
   type: exitcode-stdio-1.0
@@ -64,15 +89,17 @@ test-suite openai-responses-api-spec
       Paths_openai_responses_api
   hs-source-dirs:
       test
-  ghc-options: -Wall -Werror
+  ghc-options: -Wall
   build-tool-depends:
-      hspec-discover:hspec-discover
+      hspec-discover:hspec-discover ==2.11.*
   build-depends:
-      QuickCheck
-    , aeson
-    , base >=4.20 && <5
-    , bytestring
-    , hspec
+      QuickCheck ==2.15.*
+    , aeson ==2.2.*
+    , base ==4.20.*
+    , bytestring ==0.12.*
+    , hspec ==2.11.*
     , openai-responses-api
-    , text
+    , text ==2.1.*
   default-language: Haskell2010
+  if flag(strict)
+    ghc-options: -Werror
