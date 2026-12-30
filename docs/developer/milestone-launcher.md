@@ -200,3 +200,35 @@ Only the outer coordinator should start or resume the SDK stages. After rejectin
 ```bash
 ./run-responses-milestone "$campaign/config.json" "$campaign/state"
 ```
+
+## Starting Demo with merged API and Client receipts
+
+Use a fresh state directory. Set the API and Client stage bases to the landed
+merge commits. Their checkout origins must match the configured repositories.
+Set the Demo stage to its fresh linked branch and baseline as usual. Add this
+field to the successor configuration, replacing the example ledger path.
+
+```json
+"mergedUpstreams": {
+  "ledger": "/absolute/path/to/issue113-packaging/state/ledger.json",
+  "sha256": "d87e5f93db4a87fde7d700de060f91723cea48210cddddd23cb0055e6cb9f6b1",
+  "ciRuns": {"api": "52855074454", "client": "52856589316"}
+}
+```
+
+For #113 the landed bases are API `cd2193565f5e5a65803978e956c91f1580c418f4`
+and Client `58efe207657ad76342473c38de9e74227c1821f8`. The archive identifies
+the original reviewed heads and native run IDs. The launcher checks both native
+delivery and certification results, including the Client dependency-pin and
+lockfile verdict at the reviewed tree. Each merged PR must have that exact
+tree, include the reviewed head in its history, be reachable from main and
+have successful push CI on the configured merge commit. Source branches may
+have been deleted.
+
+Use `./run-responses-milestone --verify-merged CONFIG.json STATE` to check and
+record both receipts without submitting work. This reads GitHub and local
+native statuses. The ordinary command with the same arguments revalidates the
+pair and submits only Demo, with the two reviewed heads as pins. The deadline
+starts when the state is created, including verification-only invocations.
+Use a disposable state for an advance rehearsal. Run
+`tools/milestone/dry-run --merged` for the network-free regression.
