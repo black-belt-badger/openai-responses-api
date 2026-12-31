@@ -232,3 +232,10 @@ pair and submits only Demo, with the two reviewed heads as pins. The deadline
 starts when the state is created, including verification-only invocations.
 Use a disposable state for an advance rehearsal. Run
 `tools/milestone/dry-run --merged` for the network-free regression.
+
+Before advancing the Demo successor branch, the launcher waits for the newest
+matching `CI` workflow run on the certified head of the managed Demo PR. It
+polls within the existing deadline. A completed run must succeed. If it fails,
+fix or rerun CI on the same head and restart with the same configuration and
+state. The launcher reuses the saved delivery and certification. It records
+the successful CI run and head SHA in the accepted Demo attempt.
