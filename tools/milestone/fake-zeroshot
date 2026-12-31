@@ -11,6 +11,25 @@ if [[ ${0##*/} == gh ]]; then
     cat "$FIXTURE/${BASH_REMATCH[1]}-${BASH_REMATCH[2]}.ci"
     exit
   fi
+  if [[ $4 == repos/fixture/demo/actions/workflows/ci.yml/runs ]]; then
+    [[ $# == 14 && $5 == --method && $6 == GET && $7 == -f && $8 == event=pull_request &&
+      $9 == -f && ${10} == head_sha=* && ${11} == -f && ${12} == branch=* && ${13} == -f && ${14} == per_page=100 ]]
+    tip=$(jq -er .stages.demo.base "$FIXTURE/config.json")
+    [[ $(git --git-dir="$FIXTURE/remotes/demo.git" rev-parse refs/heads/1-work) == "$tip" &&
+      $(git -C "$FIXTURE/demo" rev-parse HEAD) == "$tip" ]]
+    read -r mode < "$FIXTURE/demo-ci-mode"
+    echo "$mode" >> "$FIXTURE/ci-polls"
+    jq -n --arg sha "${10#head_sha=}" --arg ref "${12#branch=}" --arg mode "$mode" '
+      {id:123, repository:{full_name:"fixture/demo"}, head_repository:{full_name:"fixture/demo"},
+       path:".github/workflows/ci.yml",event:"pull_request",head_sha:$sha,head_branch:$ref,
+       status:"completed",conclusion:"success",pull_requests:[{number:75,head:{sha:$sha,ref:$ref},base:{ref:"main"}}]} |
+      {workflow_runs:(if $mode=="wrong" then
+        [(.head_sha="old"),(.event="push"),(.pull_requests[0].number=76),(.path=".github/workflows/other.yml")]
+      elif $mode=="pending" then [., (.id=124 | .status="in_progress" | .conclusion=null)]
+      elif $mode=="failed" then [., (.id=124 | .conclusion="failure")]
+      else [., (.id=124)] end)}'
+    exit
+  fi
   [[ $4 =~ ^repos/([^/]+/[^/]+)/pulls(/([0-9]+))?$ ]]
   repo=${BASH_REMATCH[1]} number=${BASH_REMATCH[3]}
   stage=$(jq -er --arg repo "$repo" '.stages | to_entries[] | select(.value.repository==$repo) | .key' "$FIXTURE/config.json")

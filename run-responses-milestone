@@ -328,6 +328,41 @@ push_campaign() {
     hold 'Could not fast-forward campaign branches'
 }
 
+# Demo-only successors require GitHub CI in addition to the native reviews.
+# Keep the certified attempt open while waiting, including after a CI failure.
+wait_demo_ci() {
+  local remaining response candidate delay
+  while :; do
+    remaining=$(remaining_wait)
+    response=$(timeout --signal=KILL "$remaining" gh api --hostname github.com \
+      "repos/$repository/actions/workflows/ci.yml/runs" --method GET \
+      -f event=pull_request -f "head_sha=$sha" -f "branch=$sourceBranch" -f per_page=100 9>&-) || {
+      budget
+      hold "Cannot read CI for Demo PR #$prId"
+    }
+    candidate=$(jq -cse --arg repo "$repository" --arg sha "$sha" --arg ref "$sourceBranch" --arg pr "$prId" '
+      select(length==1) | first | .workflow_runs | select(type=="array") |
+      map(select(.repository.full_name==$repo and .head_repository.full_name==$repo and
+        .path==".github/workflows/ci.yml" and .event=="pull_request" and
+        .head_sha==$sha and .head_branch==$ref and
+        any(.pull_requests[]?; (.number|tostring)==$pr and .head.sha==$sha and .head.ref==$ref and .base.ref=="main"))) |
+      if length==0 then {status:"missing"}
+      else max_by(.id) | select(.id|type=="number" and .>0 and floor==.) |
+        {id,headSha:.head_sha,status,conclusion}
+      end
+    ' <<<"$response") || hold "Invalid CI response for Demo PR #$prId"
+    budget
+    if [[ $(jq -r .status <<<"$candidate") == completed ]]; then
+      jq -e '.conclusion=="success"' <<<"$candidate" >/dev/null ||
+        hold "CI run $(jq -r .id <<<"$candidate") did not pass for Demo PR #$prId"
+      demoCI=$candidate
+      return
+    fi
+    delay=$(remaining_wait "$pollSeconds")
+    sleep "$delay" 9>&-
+  done
+}
+
 # Publish only after independent approval. Both remote refs move in one
 # ordinary fast-forward push. A crash can leave only the local FF outstanding.
 publish() {
@@ -346,6 +381,14 @@ publish() {
   load_stage "$stage"
   read_status "$run"
   admit_delivery
+  demoCI=null
+  if [[ $import != null && $stage == demo ]]; then
+    wait_demo_ci
+    # Waiting can outlive the reviewed PR head. Recheck the native delivery
+    # and PR before touching either numbered branch ref.
+    read_status "$run"
+    admit_delivery
+  fi
   remote=$(remote_head)
   localHead=$(git -C "$cwd" rev-parse HEAD)
   clean_at "$localHead"
@@ -435,8 +478,9 @@ while :; do
       break
     fi
     publish
-    edit --arg k "$key" --arg s "$stage" --arg sha "$sha" --arg run "$run" --arg cert "$cert" '
-      (.attempts[]|select(.key==$k)) += {open:false,disposition:"accepted"} |
+    edit --arg k "$key" --arg s "$stage" --arg sha "$sha" --arg run "$run" --arg cert "$cert" --argjson ci "$demoCI" '
+      (.attempts[]|select(.key==$k)) +=
+        ({open:false,disposition:"accepted"} + (if $ci==null then {} else {prCI:$ci} end)) |
       .accepted[$s]={sha:$sha,runId:$run,certificationRunId:$cert}'
     break
   done
