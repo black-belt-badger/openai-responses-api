@@ -19,6 +19,8 @@ jobs:
       - name: Use the setup GHC for all Stack invocations
         run: stack config set system-ghc --global true
       - run: stack test
+      - name: Check offline method, event and retirement inventory
+        run: tools/inventory/test
       - name: Verify the standalone fixture checker
         run: python3 tools/test_fixture_checker.py
       - name: Compare compiled public API fixtures and check external imports
