@@ -75,7 +75,7 @@ sed -i 's/"boolean"/"string"/' raw/new.json
 printf '%s\n' '- [New](https://developers.openai.com/api/reference/resources/new/methods/add.md): post /new' >> raw/reference
 expect_finding 'unowned new/methods/add.md' snapshot raw
 grep -F 'unknown new/methods/add.md' error
-grep -F 'new/methods/add.md' report
+grep -F $'new/methods/add.md\t-\tunresolved\tHTTP\tv1\tPOST\t/new\t' report
 sed -i '$d' raw/reference
 printf 'SDK change\n' >> raw/sdk
 expect_finding 'source changed sdk' snapshot raw
@@ -89,4 +89,28 @@ grep -F 'new/streaming-events.md' report
 sed -i '$d' raw/reference
 sed -i 's|schemas/Body|schemas/Absent|g' raw/new.json
 expect_finding 'missing reference component Absent' snapshot raw
+# Retired page, missing operation, removed page, then two forms of return.
+sed -i 's/offline/retired/' catalog.tsv
+printf '%s\n' '{"paths":{}}' > raw/new.json
+expect_finding 'missing operation responses/methods/create.md' snapshot raw
+if grep -F 'reactivated' error; then exit 1; fi
+printf '%s\n' '{"paths":{"/responses":{"post":{}}}}' > raw/new.json
+expect_finding 'reactivated responses/methods/create.md' snapshot raw
+mv raw/reference saved
+: > raw/reference
+printf '%s\n' '{"paths":{}}' > raw/new.json
+expect_finding 'missing responses/methods/create.md' snapshot raw
+sed -i 's/retired/removed/' catalog.tsv
+for name in reference sdk new.json; do
+  printf '%s\t%s\thttps://example.invalid/%s\n' "$(sha256sum "raw/$name" | cut -d' ' -f1)" "$name" "$name"
+done > sources.tsv
+"$exe" snapshot raw > absent
+cmp catalog.tsv absent
+cp absent catalog.tsv
+printf '%s\n' '{"paths":{"/responses":{"post":{}}}}' > raw/new.json
+cp saved raw/reference
+expect_finding 'reactivated responses/methods/create.md' snapshot raw
+sed -i 's|responses/methods/create.md|other/methods/new.md|' raw/reference
+expect_finding 'reactivated other/methods/new.md' snapshot raw
+grep -F 'duplicate alias' error
 echo 'Inventory controls passed'

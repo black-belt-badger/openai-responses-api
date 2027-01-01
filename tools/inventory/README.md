@@ -79,6 +79,11 @@ by redirecting output into it.
   route and status changes, duplicate keys and attempts to reuse retired
   keys. Assign a successor issue before accepting new scope. Preserve
   historical rows and reconcile retirement dates against the changelog.
+  After confirming a retired page disappeared, change its evidence to
+  `removed` manually and keep its last key, owner and digest. Snapshot
+  carries this history while the page is absent. A returning page or
+  new explicit route reusing the key triggers review. A missing OpenAPI
+  operation alone is reported separately from a lost deprecation marker.
   Review the candidate against the old catalog before updating either
   manifest in a linked PR. Re-run the raw replay and tests after review.
 

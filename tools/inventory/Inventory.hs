@@ -50,7 +50,7 @@ knownAlias :: [Row] -> Bool
 knownAlias rs =
   sort (map source rs) == map (prefix ++) ["list.md","retrieve.md"]
   && all (\r -> key r == ("HTTP","v1","GET","/fine_tuning/checkpoints/{}/permissions")
-             && issue r == "70" && evidence r == "retired") rs
+             && issue r == "70" && evidence r `elem` ["retired","removed"]) rs
   && M.size (M.fromList [(digest r, ()) | r <- rs]) == 1
   where prefix = "fine_tuning/subresources/checkpoints/subresources/permissions/methods/"
 
@@ -68,7 +68,7 @@ validate rows =
       ["unowned " ++ source r | null (issue r) || not (all isDigit (issue r)) || all (== '0') (issue r)] ++
       ["invalid digest " ++ source r | length (digest r) /= 64 || not (all isHexDigit (digest r))] ++
       ["invalid evidence " ++ source r | evidence r `notElem` allowed (transport r)]
-    allowed "HTTP" = ["offline","retired","restricted","migration","unresolved"]
+    allowed "HTTP" = ["offline","retired","removed","restricted","migration","unresolved"]
     allowed "WS" = ["offline","restricted","unresolved"]
     allowed "event" = ["reference"]
     allowed "sdk" = ["sdk-only"]
@@ -80,9 +80,11 @@ compareRows old new = validate new ++ map ("missing " ++) missing ++ concatMap i
   where
     previous = M.fromList [(source r,r) | r <- old]
     missing = M.keys (M.difference previous (groups source new))
-    retired = groups key (filter ((== "retired") . evidence) old)
+    retired = groups key (filter ((`elem` ["retired","removed"]) . evidence) old)
     inspect r =
-      ["reactivated " ++ source r | M.member (key r) retired && evidence r /= "retired"] ++
+      ["missing operation " ++ source r | transport r == "HTTP", digest r == "missing"] ++
+      ["reactivated " ++ source r | M.member (key r) retired, digest r /= "missing"
+        , evidence r `notElem` ["retired","removed"]] ++
       case M.lookup (source r) previous of
         Nothing -> ["unknown " ++ source r ++ " " ++ show (key r)]
         Just p -> [label ++ " " ++ source r | (label,changed) <-

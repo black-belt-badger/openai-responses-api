@@ -102,25 +102,38 @@ snapshot dir baseline = do
   let entries = operations doc
       byKey = M.fromList entries
       catalog = M.fromList [(source r,r) | r <- baseline]
+      fingerprint Nothing = pure "missing"
+      fingerprint (Just value) = either die sha (schemaBytes doc value)
       capture (name,route) = case M.lookup name catalog of
-        Nothing -> pure (Row name "-" "unresolved" "unknown" "?" "?" name "-")
+        Nothing -> case route of
+          Nothing -> pure (Row name "-" "unresolved" "unknown" "?" "?" name "-")
+          Just (m,p) -> do
+            let row = Row name "-" "unresolved" "HTTP" "v1" m p "-"
+            hash <- fingerprint (M.lookup (key row) byKey)
+            pure row {digest=hash}
         Just known -> do
           -- Prefer an explicit index route over the reviewed fallback mapping.
           let r = case route of
                 Just (m,p) -> known {verb=m,path=p}
                 Nothing -> known
               op = M.lookup (key r) byKey
-              lostRetirement = evidence r == "retired" &&
-                (op >>= lookup "deprecated" . members) /= Just (Bool True)
+              status
+                | evidence r == "removed" = "unresolved"
+                | evidence r == "retired", Just value <- op
+                , lookup "deprecated" (members value) /= Just (Bool True) = "unresolved"
+                | otherwise = evidence r
           hash <- case transport r of
-            "HTTP" -> case op of
-              Nothing -> pure "missing"
-              Just value -> either die sha (schemaBytes doc value)
+            "HTTP" -> fingerprint op
             "sdk" -> sha (encode name)
             _ -> sha =<< B.readFile (dir </> map flatten name)
-          pure r {digest=hash, evidence=if lostRetirement then "unresolved" else evidence r}
+          pure r {digest=hash, evidence=status}
   unless (length entries == M.size byKey) (die "duplicate normalized OpenAPI operation")
-  traverse capture (pages ++ sdk)
+  observed <- traverse capture (pages ++ sdk)
+  -- A reviewer marks a disappeared retired page removed in the catalog.
+  -- Carry its last fingerprint only while the page remains absent.
+  let present = groups source observed
+      history = [r | r <- baseline, evidence r == "removed", M.notMember (source r) present]
+  pure (observed ++ history)
   where
     flatten '/' = '_'
     flatten c = c
