@@ -81,3 +81,7 @@ Verify each applicable push workflow by event, SHA and attempt. Leave one dated
 PR handoff covering verified behavior, checks, downstream coverage, release
 availability, gaps and next owner. Package publication and live-service checks
 each require a separate decision and evidence.
+
+## Offline inventory
+
+Use the [inventory guide](tools/inventory/README.md) to compare dated API references and run the offline drift controls.

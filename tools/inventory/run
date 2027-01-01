@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Resolve the caller's paths before entering the directory with the catalog.
+case "${1:-}" in
+  compare|snapshot)
+    [[ $# == 2 ]] || { echo "expected one input path" >&2; exit 2; }
+    set -- "$1" "$(realpath -- "$2")"
+    ;;
+esac
+cd -- "$(dirname -- "$0")"
+exec stack --system-ghc --no-install-ghc exec -- runghc -Wall -Werror -package=aeson Main.hs "$@"

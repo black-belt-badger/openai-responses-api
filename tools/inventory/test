@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd -- "$(dirname -- "$0")"
+work=$(mktemp -d)
+trap 'rm -rf -- "$work"' EXIT
+exe="$work/inventory"
+stack --system-ghc --no-install-ghc exec -- ghc -Wall -Werror -package aeson \
+  -outputdir "$work" -o "$exe" Main.hs
+"$exe" compare catalog.tsv > "$work/counts"
+diff -u - "$work/counts" <<'COUNTS'
+source rows 422
+HTTP migration 2
+HTTP offline 11
+HTTP restricted 178
+HTTP retired 26
+HTTP unresolved 106
+WS offline 1
+WS unresolved 5
+event reference 17
+local helper 1
+sdk sdk-only 74
+COUNTS
+
+expect_finding() {
+  local message=$1
+  shift
+  if "$exe" "$@" > "$work/report" 2> "$work/error"; then
+    echo "missed $message" >&2
+    exit 1
+  fi
+  grep -F -- "$message" "$work/error" || { cat "$work/error" >&2; exit 1; }
+}
+
+# Different parameter names denote the same route. Changing its version,
+# transport, status, owner or digest must still be visible.
+sed 's|/responses/{}|/responses/{id}|g' catalog.tsv > "$work/renamed"
+"$exe" compare "$work/renamed" >/dev/null
+sed '/^responses\/methods\/create.md/d' catalog.tsv > "$work/removed"
+expect_finding 'missing responses/methods/create.md' compare "$work/removed"
+awk -F '\t' 'BEGIN {OFS=FS} {print} $1=="responses/methods/retrieve.md" {
+  $1="alias"; $7="/responses/{other}"; print
+}' catalog.tsv > "$work/alias"
+expect_finding 'duplicate alias' compare "$work/alias"
+awk -F '\t' 'BEGIN {OFS=FS} $1=="images/methods/create_variation.md" {
+  $1="renamed"; $3="offline"
+} {print}' catalog.tsv > "$work/revived"
+expect_finding 'reactivated renamed' compare "$work/revived"
+for column in 4 5; do
+  awk -F '\t' -v i="$column" 'BEGIN {OFS=FS} $1=="responses/methods/create.md" {
+    $i="changed"
+  } {print}' catalog.tsv > "$work/moved"
+  expect_finding 'route responses/methods/create.md' compare "$work/moved"
+done
+
+# Run the real CLI against a miniature local source bundle. No fetch step.
+cd "$work"
+mkdir raw
+printf '%s\n' '- [Create](https://developers.openai.com/api/reference/resources/responses/methods/create.md): post /responses' > raw/reference
+: > raw/sdk
+cat > raw/new.json <<'JSON'
+{"paths":{"/responses":{"post":{"body":{"$ref":"#/components/schemas/Body"}}}},
+ "components":{"schemas":{"Body":{"type":"string","next":{"$ref":"#/components/schemas/Body"}}}}}
+JSON
+for name in reference sdk new.json; do
+  printf '%s\t%s\thttps://example.invalid/%s\n' "$(sha256sum "raw/$name" | cut -d' ' -f1)" "$name" "$name"
+done > sources.tsv
+printf 'source\tissue\tevidence\ttransport\tversion\tmethod\tpath\tsha256\nresponses/methods/create.md\t128\toffline\tHTTP\tv1\tPOST\t/responses\t%064d\n' 0 > catalog.tsv
+expect_finding 'schema/source responses/methods/create.md' snapshot raw
+cp report catalog.tsv
+"$exe" snapshot raw > clean
+cmp catalog.tsv clean
+sed -i 's/"string"/"boolean"/' raw/new.json
+expect_finding 'schema/source responses/methods/create.md' snapshot raw
+sed -i 's/"boolean"/"string"/' raw/new.json
+printf '%s\n' '- [New](https://developers.openai.com/api/reference/resources/new/methods/add.md): post /new' >> raw/reference
+expect_finding 'unowned new/methods/add.md' snapshot raw
+grep -F 'unknown new/methods/add.md' error
+grep -F 'new/methods/add.md' report
+sed -i '$d' raw/reference
+printf 'SDK change\n' >> raw/sdk
+expect_finding 'source changed sdk' snapshot raw
+: > raw/sdk
+sed -i 's|post /responses|post /changed|' raw/reference
+expect_finding 'route responses/methods/create.md' snapshot raw
+sed -i 's|post /changed|post /responses|' raw/reference
+printf '%s\n' '- [Future events](https://developers.openai.com/api/reference/resources/new/streaming-events.md)' >> raw/reference
+expect_finding 'unknown new/streaming-events.md' snapshot raw
+grep -F 'new/streaming-events.md' report
+sed -i '$d' raw/reference
+sed -i 's|schemas/Body|schemas/Absent|g' raw/new.json
+expect_finding 'missing reference component Absent' snapshot raw
+echo 'Inventory controls passed'
