@@ -7,12 +7,13 @@ import Control.Monad (filterM, unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.Char (ord)
 import Data.IORef (IORef, modifyIORef', newIORef, readIORef)
-import Data.List (intercalate)
+import Data.List (intercalate, sort)
+import Data.Maybe (fromMaybe)
 import qualified Data.Map.Strict as Map
 import qualified Data.Set as Set
 import GHC (getSessionDynFlags, runGhc)
 import GHC.Core (IsOrphan (..))
-import GHC.Data.FastString (unpackFS)
+import GHC.Data.FastString (mkFastString, unpackFS)
 import GHC.Driver.Session (targetProfile)
 import GHC.Iface.Binary
 import GHC.Iface.Syntax
@@ -20,6 +21,7 @@ import GHC.Platform.Profile (Profile)
 import GHC.Types.Avail
 import GHC.Types.FieldLabel
 import GHC.Types.Name
+import GHC.Types.Var (VarBndr (..))
 import GHC.Types.Name.Cache
 import GHC.Unit.Module.Deps
 import GHC.Unit.Module.ModIface
@@ -159,15 +161,22 @@ inventory :: Reader -> Key -> IO ()
 inventory reader root = do
   iface <- loadIface reader root
   emit ("module" : scope reader root) []
-  mapM_ (export reader root) (mi_exports iface)
+  let visible = Set.fromList (concatMap availNames (mi_exports iface))
+  mapM_ (export reader root visible) (mi_exports iface)
   closure <- reachable reader root
   mapM_ (instances reader root) closure
+  let complete = Set.fromList
+        [maybe ["unrestricted"] (("restricted" :) . identity reader . ifaceTyConName) ty
+          ++ concat (sort (map (identity reader) members))
+        | dependency <- closure
+        , IfaceCompleteMatch members ty <- mi_complete_matches dependency]
+  mapM_ (\key -> emit ("complete" : scope reader root ++ key) []) (Set.toAscList complete)
 
 decls :: ModIface -> [IfaceDecl]
 decls = map snd . mi_decls
 
-export :: Reader -> Key -> AvailInfo -> IO ()
-export reader root available = do
+export :: Reader -> Key -> Set.Set Name -> AvailInfo -> IO ()
+export reader root visible available = do
   let (parent, names) = case available of
         Avail name -> (name, [name])
         AvailTC name children -> (name, children)
@@ -186,17 +195,57 @@ export reader root available = do
       (form, signature) <- if name == parent
         then pure $ case declaration of
           IfaceId {ifType = ty, ifIdDetails = details} ->
-            (case details of IfRecSelId {} -> "selector"; _ -> "value", format (pprIfaceType ty))
+            (case details of IfRecSelId {} -> "selector"; _ -> "value", format (pprIfaceType (canonicalType ty)))
           decl@IfaceData {ifCons = cons} ->
             (dataForm cons, shape reader decl {ifCons = IfAbstractTyCon})
           decl@IfaceClass {ifBody = body} ->
             ("class", shape reader decl {ifBody = classHeader body})
           decl@IfaceSynonym {} -> ("synonym", shape reader decl)
           decl@IfaceFamily {} -> ("family", shape reader decl)
-          decl@IfacePatSyn {} -> ("pattern", shape reader decl)
+          decl@IfacePatSyn {ifPatBuilder = builder} ->
+            ("pattern", (maybe "match only: " (const "match and build: ") builder) ++ shape reader decl)
           IfaceAxiom {} -> error "axiom unexpectedly exported as a source name"
-        else subordinate reader iface declaration name
+        else subordinate reader visible iface declaration name
       emit base (owner ++ [form, signature] ++ fixity)
+
+-- Use lexical binder depth, retaining visibility, multiplicity and kinds.
+canonicalType :: IfaceType -> IfaceType
+canonicalType ty
+  | hasCoercion ty = ty
+  | otherwise = go (0 :: Int) [] ty
+  where
+    hasCoercion = \case
+      IfaceCastTy {} -> True
+      IfaceCoercionTy {} -> True
+      IfaceAppTy fun arguments -> hasCoercion fun || inArgs arguments
+      IfaceFunTy _ mult from to -> any hasCoercion [mult, from, to]
+      IfaceForAllTy (Bndr binder _) body ->
+        hasCoercion body || case binder of
+          IfaceTvBndr (_, kind) -> hasCoercion kind
+          IfaceIdBndr (mult, _, kind) -> any hasCoercion [mult, kind]
+      IfaceTyConApp _ arguments -> inArgs arguments
+      IfaceTupleTy _ _ arguments -> inArgs arguments
+      _ -> False
+    inArgs IA_Nil = False
+    inArgs (IA_Arg arg _ rest) = hasCoercion arg || inArgs rest
+    go depth env current =
+      let walk = go depth env
+          args IA_Nil = IA_Nil
+          args (IA_Arg arg visibility rest) = IA_Arg (walk arg) visibility (args rest)
+      in case current of
+        IfaceTyVar name -> IfaceTyVar (fromMaybe name (lookup name env))
+        IfaceAppTy fun arguments -> IfaceAppTy (walk fun) (args arguments)
+        IfaceFunTy flag mult from to -> IfaceFunTy flag (walk mult) (walk from) (walk to)
+        IfaceForAllTy (Bndr binder visibility) body ->
+          let fresh = mkFastString ("$api" ++ show depth)
+              (old, renamed) = case binder of
+                IfaceTvBndr (name, kind) -> (name, IfaceTvBndr (fresh, walk kind))
+                IfaceIdBndr (mult, name, kind) -> (name, IfaceIdBndr (walk mult, fresh, walk kind))
+          in IfaceForAllTy (Bndr renamed visibility) (go (depth + 1) ((old, fresh) : env) body)
+        IfaceTyConApp con arguments -> IfaceTyConApp con (args arguments)
+        IfaceTupleTy sort' promotion arguments -> IfaceTupleTy sort' promotion (args arguments)
+        -- Coercion-bearing signatures retain their original binders as a unit.
+        _ -> current
 
 shape :: Reader -> IfaceDecl -> String
 shape reader = render reader . pprIfaceDecl (ShowSub ShowIface ShowForAllMust)
@@ -216,17 +265,22 @@ dataForm = \case
   IfDataTyCon {} -> "data"
   IfNewTyCon {} -> "newtype"
 
-subordinate :: Reader -> ModIface -> IfaceDecl -> Name -> IO (String, String)
-subordinate reader iface declaration name = exactly description $ case declaration of
+subordinate :: Reader -> Set.Set Name -> ModIface -> IfaceDecl -> Name -> IO (String, String)
+subordinate reader visible iface declaration name = exactly description $ case declaration of
   decl@IfaceData {ifCons = cons} ->
-    [("constructor", shape reader decl {ifCons = keep con})
+    [("constructor", shape reader decl {ifCons = keep con}
+        ++ show [(index, format (ppr (flLabel field)))
+                | (index, field) <- zip [0 :: Int ..] (ifConFields con)
+                , Set.member (flSelector field) visible])
     | con <- constructors cons, ifConName con == name]
     ++ [(fieldForm field, selector field)
        | field <- uniqueFields (constructors cons), flSelector field == name]
     where
-      keep con = case cons of
-        IfDataTyCon info _ -> IfDataTyCon info [con]
-        _ -> IfNewTyCon con
+      keep con =
+        let positional = con {ifConFields = []}
+        in case cons of
+          IfDataTyCon info _ -> IfDataTyCon info [positional]
+          _ -> IfNewTyCon positional
   IfacePatSyn {ifFieldLabels = fields} ->
     [(fieldForm field, selector field) | field <- fields, flSelector field == name]
   IfaceClass {ifBody = IfConcreteClass {ifATs = ats, ifSigs = sigs}} ->
@@ -261,7 +315,7 @@ instances reader root iface = do
       ty <- exactly "instance dictionary signature"
         [ty | IfaceId name ty IfDFunId _ <- decls iface, name == ifDFun inst]
       let key = "instance" : scope reader root ++ origin ++ identity reader (ifInstCls inst)
-      emit (key ++ [format (pprIfaceType ty)])
+      emit (key ++ [format (pprIfaceType (canonicalType ty))])
         [format (ppr (ifOFlag inst)), orphan (ifInstOrph inst)]
     familyInstance inst = do
       axiom <- exactly "family instance axiom"

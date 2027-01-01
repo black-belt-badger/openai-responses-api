@@ -6,7 +6,9 @@ The portable test uses the compiler's bundled packages and two fresh build
 trees. It checks export order, comments, private implementation changes,
 re-export origin, a removed selector, signature and class method changes,
 an added constructor, a reachable orphan, accidental exposure, missing
-interfaces, and archive input rejection. External modules compile against a
+interfaces, and archive input rejection. Repair controls also check alpha-equivalent
+signatures, hidden record label renames, and the loss of pattern builders
+and COMPLETE sets through a re-export. External modules compile against a
 registered fixture unit with no local source search path. The hidden import
 must name the hidden module and its package in GHC's diagnostic. The same
 import succeeds when the module is exposed.

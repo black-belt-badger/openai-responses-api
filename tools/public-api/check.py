@@ -201,6 +201,7 @@ def inventory(reader, targets, registrations, work):
             (kind == "module" and len(key) == 3 and value == [])
             or (kind == "export" and len(key) == 7 and len(value) in (6, 7))
             or (kind == "instance" and len(key) == 10 and len(value) == 2)
+            or (kind == "complete" and len(key) >= 8 and value == [])
             or (kind == "family-instance" and len(key) >= 11 and len(value) == 1)
         )
         demand(recognized and all(isinstance(part, str) for part in (*key, *value)),

@@ -55,7 +55,7 @@ def succeed(*args, cwd):
 
 
 def build(work, reader, variant, source=SOURCE, public=PUBLIC, orphans=ORPHANS,
-          exposed="Public", consumer=None):
+          exposed="Public", consumer=None, consumer_error=None):
     pkg = work / variant
     src = pkg / "src"
     objects = pkg / "compiled"
@@ -71,7 +71,7 @@ def build(work, reader, variant, source=SOURCE, public=PUBLIC, orphans=ORPHANS,
     base, = [reg["id"] for reg in global_regs if reg["name"] == "base"]
     succeed("ghc", "--make", "-no-link", "-hide-all-packages", "-package-id", base,
             "-this-unit-id", unit, "-i", f"-i{src}", "-outputdir", str(objects),
-            "Public.hs", "Twin.hs", cwd=src)
+            "Public.hs", "Twin.hs", "Orphans.hs", cwd=src)
     succeed("ghc-pkg", "init", str(db), cwd=pkg)
     hidden = " ".join(sorted({"Internal", "Orphans", "Twin", "Public"} - set(exposed.split())))
     registration = pkg / "fixture.conf"
@@ -86,7 +86,11 @@ def build(work, reader, variant, source=SOURCE, public=PUBLIC, orphans=ORPHANS,
         (external / "Hidden.hs").write_text("{-# LANGUAGE NoImplicitPrelude #-}\nmodule Hidden where\nimport Internal ()\n")
         flags = ("ghc", "-fno-code", "-hide-all-packages", "-no-user-package-db",
                  "-package-db", str(db), "-package-id", unit, "-package-id", base, "-i")
-        succeed(*flags, "-Wall", "-Werror", "Consumer.hs", cwd=external)
+        result = run(*flags, "-Wall", "-Werror", "Consumer.hs", cwd=external)
+        if consumer_error is None:
+            assert result.returncode == 0, result.stderr
+        else:
+            assert result.returncode != 0 and consumer_error in result.stderr, result.stderr
         denied = run(*flags, "Hidden.hs", cwd=external)
         assert denied.returncode != 0 and "hidden module" in denied.stderr
         assert "Internal" in denied.stderr and f"{PACKAGE}-1.0" in denied.stderr, denied.stderr
@@ -167,6 +171,62 @@ def suite(work, reader):
                       consumer=CONSUMER)
     assert baseline == equal, check.compare(baseline, equal)
 
+    positional_public = PUBLIC.replace("T, field", "T")
+    positional_client = """module Consumer where
+import Public (T(T))
+value :: T
+value = T 1
+"""
+    positional, *_ = build(work, reader, "positional", public=positional_public,
+                           consumer=positional_client)
+    renamed, *_ = build(work, reader, "hidden-label", source=SOURCE.replace("field", "privateField"),
+                        public=positional_public, consumer=positional_client)
+    assert positional == renamed, check.compare(positional, renamed)
+
+    poly = "{-# LANGUAGE ExplicitForAll #-}\n" + SOURCE.replace(
+        "f :: Int -> Int", "f :: forall a. a -> a")
+    alpha_a, *_ = build(work, reader, "alpha-a", source=poly)
+    alpha_b, *_ = build(work, reader, "alpha-b", source=poly.replace("forall a. a -> a", "forall b. b -> b"))
+    assert alpha_a == alpha_b, check.compare(alpha_a, alpha_b)
+
+    pattern_source = """{-# LANGUAGE PatternSynonyms #-}
+module Internal (T, pattern P) where
+data T = A | B
+pattern P :: T
+pattern P = A
+{-# COMPLETE P #-}
+"""
+    pattern_public = """{-# LANGUAGE PatternSynonyms #-}
+module Public (T, pattern P) where
+import Internal
+"""
+    builder_client = """{-# LANGUAGE PatternSynonyms #-}
+module Consumer where
+import Public (T, pattern P)
+build :: T
+build = P
+"""
+    match_client = """{-# LANGUAGE PatternSynonyms #-}
+module Consumer where
+import Public (T, pattern P)
+match :: T -> Bool
+match P = True
+"""
+    pattern_args = dict(public=pattern_public, orphans="module Orphans where\n")
+    pattern_base, *_ = build(work, reader, "pattern-base", source=pattern_source,
+                             consumer=builder_client, **pattern_args)
+    match_only, *_ = build(work, reader, "match-only", source=pattern_source.replace("P = A", "P <- A"),
+                           consumer=builder_client, consumer_error="GHC-16444", **pattern_args)
+    complete, *_ = build(work, reader, "complete", source=pattern_source,
+                         consumer=match_client, **pattern_args)
+    incomplete, *_ = build(work, reader, "incomplete", source=pattern_source.replace("{-# COMPLETE P #-}", ""),
+                           consumer=match_client, consumer_error="GHC-62161", **pattern_args)
+    builder_diff = check.compare(pattern_base, match_only)
+    complete_diff = check.compare(complete, incomplete)
+    assert has(builder_diff, "changed", "pattern", "P"), builder_diff
+    assert any(row["key"][0] == "complete" and row["action"] == "removed"
+               and row["pvp"] == "breaking" for row in complete_diff), complete_diff
+
     cases = [
         ("remove-selector", dict(public=PUBLIC.replace("T, field", "T")),
          lambda diff: has(diff, "removed", "selector", "field")),
@@ -186,7 +246,7 @@ def suite(work, reader):
                         orphans=ORPHANS.replace("= 1", "= True")),
          lambda diff: has(diff, "changed", "method", "method")),
     ]
-    outputs = {"baseline": sorted(baseline.items())}
+    outputs = {"baseline": sorted(baseline.items()), "builder": builder_diff, "complete": complete_diff}
     for name, args, predicate in cases:
         candidate, *_ = build(work, reader, name, **args)
         diff = check.compare(baseline, candidate)
