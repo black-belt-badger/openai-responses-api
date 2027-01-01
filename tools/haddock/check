@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+build=${1:?usage: tools/haddock/check BUILD_DIRECTORY}
+mkdir -p "$build/obj"
+stack --system-ghc --no-install-ghc --lock-file error-on-write ghc \
+  --package tagsoup --package temporary --package network-uri --package aeson -- \
+  -Wall -Werror -O1 -itools/haddock -outputdir "$build/obj" -o "$build/repair" \
+  tools/haddock/Main.hs
+python3 -B tools/haddock/test.py "$build/repair"
