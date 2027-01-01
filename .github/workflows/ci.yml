@@ -21,6 +21,8 @@ jobs:
       - run: stack test
       - name: Verify the standalone fixture checker
         run: python3 tools/test_fixture_checker.py
+      - name: Compare compiled public API fixtures and check external imports
+        run: python3 -B tools/public-api/test.py
       - run: git diff --exit-code -- openai-responses-api.cabal stack.yaml.lock
       - name: Qualify milestone launcher with disposable Git remotes
         run: tools/milestone/dry-run

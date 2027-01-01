@@ -59,3 +59,8 @@ Pending delivery after the #80 review, the launcher uses the same native failure
 Pending delivery after the #81 review, required tests verify that Stack resolves the package named in `package.yaml` at the archive root and target its declared test components explicitly. The step ignores ambient selectors and rejects extra project test arguments and skipped Stack components. The runner clears Hspec extension annotations and both selection predicates, rejects focused, pending and empty suites and checks the result count against the examples each suite constructed. Each suite must produce exactly one successful runner record. Console output is diagnostic only.
 
 Auto-discovered suites use the same runner and `checks` output even when `hspec-discover` receives `--formatter`. The step resolves YAML aliases in `package.yaml`, extends explicit `other-modules` lists in the archive and keeps Hpack discovery for suites without a list. Standard Hspec properties require a positive QuickCheck success limit even when local modifiers silence the output. The independent reviews still cover executable test code. `tools/milestone/profile/qualify --offline` exercises the checkout's step with disposable packages and simulated reviewer verdicts. The coordinator still needs to install the reviewed step and qualify a real PR.
+
+Issue #122 adds an offline comparison of compiled public library interfaces
+and a portable external-import fixture suite. The [operator instructions](../tools/public-api/README.md)
+describe the prepared archive databases, complete inventories and downstream
+evidence required for a release decision.
