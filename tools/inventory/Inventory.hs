@@ -51,7 +51,7 @@ knownAlias rs =
   sort (map source rs) == map (prefix ++) ["list.md","retrieve.md"]
   && all (\r -> key r == ("HTTP","v1","GET","/fine_tuning/checkpoints/{}/permissions")
              && issue r == "70" && evidence r `elem` ["retired","removed"]) rs
-  && M.size (M.fromList [(digest r, ()) | r <- rs]) == 1
+  && M.size (M.fromList [(digest r, ()) | r <- rs, evidence r /= "removed"]) <= 1
   where prefix = "fine_tuning/subresources/checkpoints/subresources/permissions/methods/"
 
 groups :: Ord k => (Row -> k) -> [Row] -> M.Map k [Row]
@@ -97,5 +97,9 @@ summary rows = ("source rows " ++ show (length rows)) :
   where
     unique = mapMaybe firstRow (M.elems (groups key rows))
     firstRow [] = Nothing
-    firstRow (r:_) = Just r
+    -- Only the permission alias can span more than one validated row.
+    -- Count its retired method until the last page disappears.
+    firstRow rs@(r:_) = case filter ((/= "removed") . evidence) rs of
+      active:_ -> Just active
+      [] -> Just r
     counts = M.fromListWith (+) [((transport r,evidence r),1 :: Int) | r <- unique]

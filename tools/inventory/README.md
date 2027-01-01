@@ -84,6 +84,11 @@ by redirecting output into it.
   carries this history while the page is absent. A returning page or
   new explicit route reusing the key triggers review. A missing OpenAPI
   operation alone is reported separately from a lost deprecation marker.
+  The permission method remains retired until both aliases are removed.
+  Only pages still present must agree on their fingerprint.
+  A `reactivated` warning means a retired key appeared with unconfirmed
+  or changed status. Check the actual retirement guidance even if a new
+  page uses the old route. This warning cannot establish availability.
   Review the candidate against the old catalog before updating either
   manifest in a linked PR. Re-run the raw replay and tests after review.
 

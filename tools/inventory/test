@@ -21,6 +21,23 @@ local helper 1
 sdk sdk-only 74
 COUNTS
 
+# One surviving permission page keeps the method retired in either order.
+awk -F '\t' 'BEGIN {OFS=FS} /checkpoints.*permissions.*retrieve.md/ {
+  $3="removed"; $8=sprintf("%064d",0)
+} {print}' catalog.tsv > "$work/catalog.tsv"
+(
+  cd "$work"
+  "$exe" summary > mixed
+  cmp counts mixed
+  { head -1 catalog.tsv; tail -n +2 catalog.tsv | tac; } > reversed
+  "$exe" compare reversed > reordered
+  cmp counts reordered
+  sed -i '/checkpoints.*permissions.*list.md/s/retired/removed/' catalog.tsv
+  "$exe" summary > gone
+  grep -Fx 'HTTP removed 1' gone
+  grep -Fx 'HTTP retired 25' gone
+)
+
 expect_finding() {
   local message=$1
   shift
