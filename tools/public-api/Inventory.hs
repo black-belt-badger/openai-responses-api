@@ -19,6 +19,7 @@ import GHC.Iface.Binary
 import GHC.Iface.Syntax
 import GHC.Platform.Profile (Profile)
 import GHC.Types.Avail
+import GHC.Types.Basic (DefMethSpec (..))
 import GHC.Types.FieldLabel
 import GHC.Types.Name
 import GHC.Types.Var (VarBndr (..))
@@ -285,11 +286,14 @@ subordinate reader visible iface declaration name = exactly description $ case d
     [(fieldForm field, selector field) | field <- fields, flSelector field == name]
   IfaceClass {ifBody = IfConcreteClass {ifATs = ats, ifSigs = sigs}} ->
     [("associated-type", format (ppr at)) | at@(IfaceAT decl _) <- ats, ifName decl == name]
-    ++ [("method", format (ppr method)) | method@(IfaceClassOp methodName _ _) <- sigs, methodName == name]
+    ++ [("method", format (ppr (IfaceClassOp methodName (canonicalType ty) (fmap canonicalDefault def))))
+       | IfaceClassOp methodName ty def <- sigs, methodName == name]
   _ -> []
   where
     description = "subordinate export " ++ show (identity reader name)
     format = render reader
+    canonicalDefault VanillaDM = VanillaDM
+    canonicalDefault (GenericDM ty) = GenericDM (canonicalType ty)
     fieldForm field = case flHasFieldSelector field of
       FieldSelectors -> "selector"
       NoFieldSelectors -> "field"

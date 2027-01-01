@@ -189,6 +189,23 @@ value = T 1
     alpha_b, *_ = build(work, reader, "alpha-b", source=poly.replace("forall a. a -> a", "forall b. b -> b"))
     assert alpha_a == alpha_b, check.compare(alpha_a, alpha_b)
 
+    method_source = "{-# LANGUAGE DefaultSignatures, ExplicitForAll #-}\n" + SOURCE.replace(
+        "  method :: a -> Int",
+        "  method :: forall b. a -> b -> b\n"
+        "  default method :: forall b. a -> b -> b\n"
+        "  method _ x = x",
+    )
+    method_orphans = ORPHANS.replace("method _ = 1", "method _ x = x")
+    method_consumer = CONSUMER.replace("method True", "method True (1 :: Int)")
+    method_before, *_ = build(work, reader, "method-alpha-before", source=method_source,
+                              orphans=method_orphans, consumer=method_consumer)
+    method_after, *_ = build(
+        work, reader, "method-alpha-after",
+        source=method_source.replace("forall b. a -> b -> b", "forall q. a -> q -> q"),
+        orphans=method_orphans, consumer=method_consumer,
+    )
+    assert method_before == method_after, check.compare(method_before, method_after)
+
     pattern_source = """{-# LANGUAGE PatternSynonyms #-}
 module Internal (T, pattern P) where
 data T = A | B
