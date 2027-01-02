@@ -1,0 +1,2 @@
+{"body":{"input":"blue?","model":"fixture"},"custom_id":"blue","method":"POST","url":"/v1/responses"}
+{"body":{"input":"green?","model":"fixture"},"custom_id":"green","method":"POST","url":"/v1/responses"}
