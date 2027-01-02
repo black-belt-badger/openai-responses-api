@@ -1,0 +1,100 @@
+[
+  {
+    "case": "changed body",
+    "rawBody": "{\"id\":\"evt_fixture_newer\",\"type\":\"batch.completed\",\"created_at\":1798761602,\"data\":{\"id\":\"batch_fixture_newer\"},\"object\":\"event\"}",
+    "headers": {
+      "webhook-id": "fixture-delivery-1",
+      "webhook-timestamp": "1798761700",
+      "webhook-signature": "inert-placeholder-1"
+    },
+    "verification": "reject",
+    "expected": "verification rejected"
+  },
+  {
+    "case": "missing header",
+    "rawBody": "{\"id\":\"evt_fixture_newer\",\"type\":\"batch.completed\",\"created_at\":1798761602,\"data\":{\"id\":\"batch_fixture_newer\"},\"object\":\"event\"}\n",
+    "headers": {
+      "webhook-id": "fixture-delivery-1",
+      "webhook-timestamp": "1798761700"
+    },
+    "verification": "reject",
+    "expected": "verification rejected"
+  },
+  {
+    "case": "changed header",
+    "rawBody": "{\"id\":\"evt_fixture_newer\",\"type\":\"batch.completed\",\"created_at\":1798761602,\"data\":{\"id\":\"batch_fixture_newer\"},\"object\":\"event\"}\n",
+    "headers": {
+      "webhook-id": "fixture-delivery-1",
+      "webhook-timestamp": "1798761701",
+      "webhook-signature": "inert-placeholder-1"
+    },
+    "verification": "reject",
+    "expected": "verification rejected"
+  },
+  {
+    "case": "newer arrival",
+    "rawBody": "{\"id\":\"evt_fixture_newer\",\"type\":\"batch.completed\",\"created_at\":1798761602,\"data\":{\"id\":\"batch_fixture_newer\"},\"object\":\"event\"}\n",
+    "headers": {
+      "webhook-id": "fixture-delivery-1",
+      "webhook-timestamp": "1798761700",
+      "webhook-signature": "inert-placeholder-1"
+    },
+    "verification": "pass",
+    "expected": "dispatch"
+  },
+  {
+    "case": "older arrival",
+    "rawBody": "{\"id\":\"evt_fixture_older\",\"type\":\"batch.completed\",\"created_at\":1798761601,\"data\":{\"id\":\"batch_fixture_older\"}}\n",
+    "headers": {
+      "webhook-id": "fixture-delivery-2",
+      "webhook-timestamp": "1798761700",
+      "webhook-signature": "inert-placeholder-2"
+    },
+    "verification": "pass",
+    "expected": "dispatch"
+  },
+  {
+    "case": "duplicate event",
+    "rawBody": "{\"id\":\"evt_fixture_newer\",\"type\":\"batch.completed\",\"created_at\":1798761602,\"data\":{\"id\":\"batch_fixture_newer\"},\"object\":\"event\"}\n",
+    "headers": {
+      "webhook-id": "fixture-delivery-3",
+      "webhook-timestamp": "1798761700",
+      "webhook-signature": "inert-placeholder-3"
+    },
+    "verification": "pass",
+    "expected": "duplicate"
+  },
+  {
+    "case": "unknown type",
+    "rawBody": "{\"id\":\"evt_fixture_future\",\"type\":\"fixture.future\",\"created_at\":1798761603,\"data\":{\"id\":\"batch_fixture_future\"}}\n",
+    "headers": {
+      "webhook-id": "fixture-delivery-4",
+      "webhook-timestamp": "1798761700",
+      "webhook-signature": "inert-placeholder-4"
+    },
+    "verification": "pass",
+    "expected": "unknown type"
+  },
+  {
+    "case": "invalid envelope",
+    "rawBody": "{\"id\":\"evt_fixture_invalid\",\"type\":\"batch.completed\",\"created_at\":1798761604,\"data\":{}}\n",
+    "headers": {
+      "webhook-id": "fixture-delivery-5",
+      "webhook-timestamp": "1798761700",
+      "webhook-signature": "inert-placeholder-5"
+    },
+    "verification": "pass",
+    "expected": "invalid envelope"
+  },
+  {
+    "case": "malformed JSON",
+    "rawBody": "{",
+    "headers": {
+      "webhook-id": "fixture-delivery-6",
+      "webhook-timestamp": "1798761700",
+      "webhook-signature": "inert-placeholder-6"
+    },
+    "verification": "pass",
+    "expected": "invalid JSON"
+  }
+]
