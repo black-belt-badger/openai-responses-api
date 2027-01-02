@@ -23,7 +23,7 @@ if [[ "$pinned" != "$expected" || "$current" != "$pinned" ]]; then
 fi
 echo 'PASS both pinned ChatKit session rows'
 
-jq -e '
+jq -es '
   # The raw response and browser credential exist only in this process.
   def raw_session:
     .session + {client_secret: "synthetic-client-secret"};
@@ -51,6 +51,8 @@ jq -e '
     ([.now, .session.expires_at] | all(type == "number" and floor == .));
   def scenario($case):
     .[] | select(.case == $case);
+  if length == 1 and (.[0] | type == "array") then .[0] else false end |
+  if type != "array" then false else
   map(.case) == ["active", "expiry-boundary", "expired", "cancelled", "wrong-user", "wrong-history-owner"] and
   (scenario("active") | replay | .result == "active" and .history == "fixture-history") and
   (scenario("expiry-boundary") |
@@ -66,5 +68,6 @@ jq -e '
     input_shape and
     replay == .expected and
     (replay | tostring | contains("synthetic-client-secret") | not))
+  end
 ' "$directory/fixtures.json" >/dev/null
 echo 'PASS lifecycle, per-user history isolation and redacted records'
