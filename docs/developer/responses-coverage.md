@@ -78,6 +78,41 @@ a flat `ResponseErrorEvent`, and a nested `ResponseWsError`. The 429 and 503 sha
 responses allow a `Retry-After` delay of at least one second when present. The client
 supplies status and request ID diagnostics and decides how to handle non-JSON failures.
 
+## Beta multi-agent deployment settings
+
+`Beta` selects the beta query parameter. `MultiAgentV1` also selects the
+`OpenAI-Beta: responses_multi_agent=v1` header for HTTP. For raw WebSocket
+connections the caller supplies the opt-in header at connection setup. The
+request body enables multi-agent mode explicitly with
+`"multi_agent":{"enabled":true}`. An omitted setting or `enabled: false`
+does not explicitly enable the mode.
+
+For requests that enable multi-agent mode, omit caller-requested reasoning
+summaries (`reasoning.summary`) and `max_tool_calls`, and do not use the
+explicit `POST /responses/compact` operation for that workflow. The
+[deployment checklist](https://developers.openai.com/api/docs/guides/deployment-checklist#use-multi-agent-for-parallel-work)
+describes these restrictions. The shared beta wire schema still carries the
+create fields and the explicit compact operation for use outside enabled mode.
+See the [beta create reference](https://developers.openai.com/api/reference/resources/beta/subresources/responses/methods/create/)
+and [beta compact reference](https://developers.openai.com/api/reference/resources/beta/subresources/responses/methods/compact/).
+The caller selects supported settings. The codecs preserve these wire shapes,
+including combinations the guide rules out. The offline checks in
+[HttpSpec](../../test/HttpSpec.hs) cover header and body independence, the
+shared create fields and the typed compact reply. Model and account
+eligibility and provider behavior remain unverified.
+
+### Automatic service compaction
+
+The deployment checklist describes automatic compaction of the root context
+and every subagent context in multi-agent mode. This is service behavior
+separate from calling the explicit compact endpoint.
+
+### Async and parallel tool calls
+
+The deployment checklist advises against combining async tools with parallel
+tool calls in multi-agent mode. Callers apply that advice when configuring
+their tools.
+
 ## Objects and events
 
 The inventory covers 493 stable and 513 beta named schemas. Counts below are union
