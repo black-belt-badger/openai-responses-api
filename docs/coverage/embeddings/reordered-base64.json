@@ -1,0 +1,1 @@
+{"object":"list","model":"text-embedding-3-small","data":[{"object":"embedding","index":1,"embedding":"AAAAAAAAgD8="},{"object":"embedding","index":0,"embedding":"AACAPwAAAAA="}],"usage":{"prompt_tokens":3,"total_tokens":3}}
