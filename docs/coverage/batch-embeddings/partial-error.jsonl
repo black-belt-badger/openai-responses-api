@@ -1,0 +1,2 @@
+{"id":"batch_req_C","custom_id":"C","response":{"status_code":400,"request_id":"req_C","body":{"error":{"message":"Synthetic failure","code":"invalid_request"}}},"error":null}
+{"id":"batch_req_D","custom_id":"D","response":null,"error":{"code":"batch_expired","message":"Synthetic expiration"}}

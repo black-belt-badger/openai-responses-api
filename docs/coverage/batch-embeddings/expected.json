@@ -1,0 +1,22 @@
+{
+  "input_counts": [1, 2, 1, 2, 2, 2],
+  "complete": {
+    "job_status": "completed",
+    "full_coverage": true,
+    "rows": [
+      {"custom_id": "A", "status": "success", "vectors": [[1, 0], [0, 1]], "usage": [3, 3]},
+      {"custom_id": "B", "status": "success", "vectors": ["0000803f00000000", "000000000000803f"], "usage": [3, 3]}
+    ]
+  },
+  "expired": {
+    "job_status": "expired",
+    "full_coverage": false,
+    "rows": [
+      {"custom_id": "A", "status": "success", "vectors": [[1, 0], [0, 1]], "usage": [3, 3]},
+      {"custom_id": "B", "status": "success", "vectors": ["0000803f00000000", "000000000000803f"], "usage": [3, 3]},
+      {"custom_id": "C", "status": "http_error", "status_code": 400},
+      {"custom_id": "D", "status": "line_error", "code": "batch_expired"},
+      {"custom_id": "E", "status": "missing"}
+    ]
+  }
+}
