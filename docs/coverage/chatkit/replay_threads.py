@@ -1,5 +1,6 @@
 """Replay a synthetic export without making requests or executing item content."""
 
+import json
 import sys
 from copy import deepcopy
 
@@ -15,26 +16,39 @@ def require(condition, reason):
         raise ReplayError(reason)
 
 
+def record_id(record):
+    identifier = record["id"]
+    require(isinstance(identifier, str) and bool(identifier), "invalid record ID")
+    return identifier
+
+
+def encoded_json(value):
+    return json.dumps(value, sort_keys=True, allow_nan=False)
+
+
 def replay_pages(pages, validate):
     """Walk forward through a fixed capture and retain its order across ties."""
     require(bool(pages), "missing page")
     records, cursors, seen = [], [], set()
     for index, page in enumerate(pages):
         data = page["data"]
+        require(isinstance(data, list), "invalid page data")
+        ids = [record_id(record) for record in data]
         cursor = cursors[-1] if cursors else None
         require(page["after"] == cursor, "cursor mismatch")
         require(page["object"] == "list", "invalid list object")
         require(page["has_more"] is (index + 1 < len(pages)), "incomplete page chain")
         require(data or not page["has_more"], "empty continuation")
-        require(page["first_id"] == (data[0]["id"] if data else None)
-                and page["last_id"] == (data[-1]["id"] if data else None),
+        require(page["first_id"] == (ids[0] if ids else None)
+                and page["last_id"] == (ids[-1] if ids else None),
                 "boundary mismatch")
-        for record in data:
+        for record, identifier in zip(data, ids):
             validate(record)
-            require(record["id"] not in seen, "repeated record")
+            require(type(record["created_at"]) is int, "invalid timestamp")
+            require(identifier not in seen, "repeated record")
             require(not records or records[-1]["created_at"] <= record["created_at"],
                     "out of order")
-            seen.add(record["id"])
+            seen.add(identifier)
             records.append(record)
         cursors.append(page["last_id"] if page["has_more"] else None)
     return records, cursors
@@ -53,12 +67,12 @@ def replay(export, principal):
     for capture in export["captures"]:
         thread = capture["thread"]
         own(thread)
-        thread_id = thread["id"]
+        thread_id = record_id(thread)
         require(thread_id == capture["requested_thread"], "thread mismatch")
         require(thread_id not in active and thread_id not in archived, "duplicate capture")
         deletion = capture["deletion"]
         if deletion is None:
-            require(live_by_id.get(thread_id) == thread, "unlisted live thread")
+            require(encoded_json(live_by_id.get(thread_id)) == encoded_json(thread), "unlisted live thread")
         else:
             require(deletion == {"id": thread_id, "object": "chatkit.thread.deleted",
                                  "deleted": True} and deletion["deleted"] is True,
@@ -85,8 +99,14 @@ def check(fixture):
     export = fixture["export"]
     principal = "fixture-alice"  # Stands in for a server-authenticated identity.
     result = replay(export, principal)
-    require(result == fixture["expected"] and replay(deepcopy(export), principal) == result,
+    expected = encoded_json(fixture["expected"])
+    require(encoded_json(result) == expected
+            and encoded_json(replay(deepcopy(export), principal)) == expected,
             "replay differs from expected history")
+    altered = deepcopy(export)
+    altered["captures"][0]["pages"][1]["data"][0]["payload"]["nested"][2] = 0
+    require(encoded_json(replay(altered, principal)) != expected,
+            "opaque JSON boolean was confused with a number")
     print("PASS stable ordered replay, opaque items and archived deletion history")
 
     def rejects(reason, edit, user=principal):
@@ -120,6 +140,14 @@ def check(fixture):
         second["first_id"] = first["last_id"]
 
     rejects("repeated record", repeat_boundary)
+
+    def null_continuation(x):
+        first, second = x["captures"][0]["pages"]
+        first["data"][-1]["id"] = None
+        first["last_id"] = None
+        second["after"] = None
+
+    rejects("invalid record ID", null_continuation)
     rejects("invalid deletion evidence", lambda x: x["captures"][-1]["deletion"].update(id="fixture-foreign"))
     rejects("deleted thread still live", lambda x: x["captures"][0].update(
         deletion={"id": "fixture-live", "object": "chatkit.thread.deleted", "deleted": True}))
