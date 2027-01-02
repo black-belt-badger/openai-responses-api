@@ -23,7 +23,28 @@ if [[ "$pinned" != "$expected" || "$current" != "$pinned" ]]; then
 fi
 echo 'PASS both pinned ChatKit session rows'
 
-jq -es '
+python3 - "$directory/fixtures.json" <<'PYTHON'
+import json
+import sys
+
+
+def unique_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate object key")
+        result[key] = value
+    return result
+
+
+try:
+    with open(sys.argv[1], encoding="utf-8") as fixture:
+        json.load(fixture, object_pairs_hook=unique_object)
+except (UnicodeError, ValueError):
+    sys.exit("ChatKit fixtures must contain one JSON document with unique object keys.")
+PYTHON
+
+jq -e '
   # The raw response and browser credential exist only in this process.
   def raw_session:
     .session + {client_secret: "synthetic-client-secret"};
@@ -51,7 +72,6 @@ jq -es '
     ([.now, .session.expires_at] | all(type == "number" and floor == .));
   def scenario($case):
     .[] | select(.case == $case);
-  if length == 1 and (.[0] | type == "array") then .[0] else false end |
   if type != "array" then false else
   map(.case) == ["active", "expiry-boundary", "expired", "cancelled", "wrong-user", "wrong-history-owner"] and
   (scenario("active") | replay | .result == "active" and .history == "fixture-history") and

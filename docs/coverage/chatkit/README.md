@@ -80,7 +80,7 @@ check names.
 ## Offline verification and handoff
 
 From the repository root, use Bash, Git with the pinned commit available
-locally, and jq. The synthetic checker reads only the checkout and pin.
+locally, Python 3, and jq. The synthetic checker reads only the checkout and pin.
 It exits nonzero on catalog drift or a fixture mismatch.
 
 ```sh
