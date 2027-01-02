@@ -48,7 +48,12 @@ def rows(raw):
     lines = raw.removesuffix(b"\n").split(b"\n") if raw else []
     for line in lines:
         require(bool(line.strip()), "blank JSONL line")
-        row = decode(line)
+        try:
+            decoded = line.decode("utf-8")
+        except UnicodeDecodeError as exc:
+            raise Invalid("JSONL requires UTF-8") from exc
+        require(not decoded.startswith("\ufeff"), "JSONL forbids a BOM")
+        row = decode(decoded)
         require(isinstance(row, dict), "JSONL row must be an object")
         yield row
 
@@ -165,6 +170,7 @@ def correlate(job, job_id, input_file, output_file, error_file):
             "job binding")
     status = job.get("status")
     require(status in ("completed", "expired", "cancelled"), "terminal status")
+    require(input_file is not None and nonblank(input_file.id), "input file binding")
     files = (input_file, output_file, error_file)
     names = ("input_file_id", "output_file_id", "error_file_id")
     ids = []
@@ -363,6 +369,15 @@ def check():
         ("request_counts", dict(total=3, completed=2, failed=0), "job request counts"),
     ]:
         rejects(reason, correlate, dict(complete[0], **{field: value}), *complete[1:])
+    rejects("input file binding", correlate, dict(complete[0], input_file_id=None),
+            complete[1], None, *complete[3:])
+    for raw, reason in [
+        (b"\n".join(line.decode("utf-8").encode("utf-16le")
+                    for line in complete[3].raw.splitlines()) + b"\n", "Expecting"),
+        (b"\xef\xbb\xbf" + complete[3].raw, "JSONL forbids a BOM"),
+        (b"\xff" + complete[3].raw, "JSONL requires UTF-8"),
+    ]:
+        rejects(reason, correlate, *complete[:3], File(complete[3].id, raw), None)
     errors = list(rows(partial[4].raw))
     for change, reason in [
         ({"custom_id": "A"}, "result custom_id"), ({"custom_id": "C"}, "result custom_id"),

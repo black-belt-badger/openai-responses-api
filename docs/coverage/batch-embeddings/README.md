@@ -23,7 +23,7 @@ fields such as `model` never select a decoder.
 Keep an ordered manifest of `custom_id`, model, input count, optional dimensions
 and encoding per request. Bind the retrieved job ID and endpoint to that
 manifest via the input file ID. Validate the output and error file IDs against
-the job, then parse bytes retrieved under those IDs. JSONL rows have no job ID,
+the job, then parse strict UTF-8 JSONL without a byte order mark. JSONL rows have no job ID,
 so production provenance depends on retaining the caller's job/input association
 and fetching bytes by authenticated file ID. The fixture passes labeled local
 bytes into that boundary. Job counts describe requests and HTTP outcomes before
@@ -119,7 +119,7 @@ git diff --check 9ef2b8174d1f30a2a136ef8d618dcad7f5c2d45f
 
 With Python 3.13.5, the new checker reports three source hashes, five operation
 rows, seven guide targets and the Videos exclusion, followed by both joins,
-both partial states, six input counts, the 50,000-input boundary and 92
+both partial states, six input counts, the 50,000-input boundary and 96
 rejection controls. The original checker reports 23 rejection controls.
 Both patch checks are silent on success. The fixture checker can also run
 without the bundle argument for fixture-only review.
