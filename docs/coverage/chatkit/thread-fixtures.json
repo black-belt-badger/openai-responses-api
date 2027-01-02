@@ -1,0 +1,258 @@
+{
+  "export": {
+    "thread_pages": [
+      {
+        "after": null,
+        "object": "list",
+        "first_id": "fixture-live",
+        "last_id": "fixture-live",
+        "has_more": true,
+        "data": [
+          {
+            "id": "fixture-live",
+            "object": "chatkit.thread",
+            "created_at": 10,
+            "status": {"type": "active"},
+            "title": null,
+            "user": "fixture-alice"
+          }
+        ]
+      },
+      {
+        "after": "fixture-live",
+        "object": "list",
+        "first_id": "fixture-empty",
+        "last_id": "fixture-empty",
+        "has_more": false,
+        "data": [
+          {
+            "id": "fixture-empty",
+            "object": "chatkit.thread",
+            "created_at": 11,
+            "status": {"type": "active"},
+            "title": null,
+            "user": "fixture-alice"
+          }
+        ]
+      }
+    ],
+    "captures": [
+      {
+        "requested_thread": "fixture-live",
+        "thread": {
+          "id": "fixture-live",
+          "object": "chatkit.thread",
+          "created_at": 10,
+          "status": {"type": "active"},
+          "title": null,
+          "user": "fixture-alice"
+        },
+        "pages": [
+          {
+            "after": null,
+            "object": "list",
+            "first_id": "fixture-user",
+            "last_id": "fixture-tool",
+            "has_more": true,
+            "data": [
+              {
+                "id": "fixture-user",
+                "object": "chatkit.thread_item",
+                "created_at": 10,
+                "thread_id": "fixture-live",
+                "type": "chatkit.user_message",
+                "attachments": [],
+                "content": [{"type": "input_text", "text": "Check the fixture status."}]
+              },
+              {
+                "id": "fixture-tool",
+                "object": "chatkit.thread_item",
+                "created_at": 11,
+                "thread_id": "fixture-live",
+                "type": "chatkit.client_tool_call",
+                "call_id": "fixture-call",
+                "name": "fixture_lookup",
+                "arguments": "{\"key\":\"sample\"}",
+                "output": "{\"status\":\"ready\"}",
+                "status": "completed"
+              }
+            ]
+          },
+          {
+            "after": "fixture-tool",
+            "object": "list",
+            "first_id": "fixture-unknown",
+            "last_id": "fixture-answer",
+            "has_more": false,
+            "data": [
+              {
+                "id": "fixture-unknown",
+                "object": "chatkit.thread_item",
+                "created_at": 11,
+                "thread_id": "fixture-live",
+                "type": "chatkit.fixture_future",
+                "payload": {"nested": [{"marker": "fixture-value"}, null, false]}
+              },
+              {
+                "id": "fixture-answer",
+                "object": "chatkit.thread_item",
+                "created_at": 12,
+                "thread_id": "fixture-live",
+                "type": "chatkit.assistant_message",
+                "content": [{"type": "output_text", "text": "Ready.", "annotations": []}]
+              }
+            ]
+          }
+        ],
+        "deletion": null
+      },
+      {
+        "requested_thread": "fixture-empty",
+        "thread": {
+          "id": "fixture-empty",
+          "object": "chatkit.thread",
+          "created_at": 11,
+          "status": {"type": "active"},
+          "title": null,
+          "user": "fixture-alice"
+        },
+        "pages": [
+          {
+            "after": null,
+            "object": "list",
+            "first_id": null,
+            "last_id": null,
+            "has_more": false,
+            "data": []
+          }
+        ],
+        "deletion": null
+      },
+      {
+        "requested_thread": "fixture-deleted",
+        "thread": {
+          "id": "fixture-deleted",
+          "object": "chatkit.thread",
+          "created_at": 8,
+          "status": {"type": "active"},
+          "title": null,
+          "user": "fixture-alice"
+        },
+        "pages": [
+          {
+            "after": null,
+            "object": "list",
+            "first_id": "fixture-old",
+            "last_id": "fixture-old",
+            "has_more": false,
+            "data": [
+              {
+                "id": "fixture-old",
+                "object": "chatkit.thread_item",
+                "created_at": 9,
+                "thread_id": "fixture-deleted",
+                "type": "chatkit.user_message",
+                "attachments": [],
+                "content": [{"type": "input_text", "text": "Keep this captured history."}]
+              }
+            ]
+          }
+        ],
+        "deletion": {"id": "fixture-deleted", "object": "chatkit.thread.deleted", "deleted": true}
+      }
+    ]
+  },
+  "expected": {
+    "thread_order": ["fixture-live", "fixture-empty"],
+    "thread_next_after": ["fixture-live", null],
+    "active": {
+      "fixture-live": {
+        "thread": {
+          "id": "fixture-live",
+          "object": "chatkit.thread",
+          "created_at": 10,
+          "status": {"type": "active"},
+          "title": null,
+          "user": "fixture-alice"
+        },
+        "items": [
+          {
+            "id": "fixture-user",
+            "object": "chatkit.thread_item",
+            "created_at": 10,
+            "thread_id": "fixture-live",
+            "type": "chatkit.user_message",
+            "attachments": [],
+            "content": [{"type": "input_text", "text": "Check the fixture status."}]
+          },
+          {
+            "id": "fixture-tool",
+            "object": "chatkit.thread_item",
+            "created_at": 11,
+            "thread_id": "fixture-live",
+            "type": "chatkit.client_tool_call",
+            "call_id": "fixture-call",
+            "name": "fixture_lookup",
+            "arguments": "{\"key\":\"sample\"}",
+            "output": "{\"status\":\"ready\"}",
+            "status": "completed"
+          },
+          {
+            "id": "fixture-unknown",
+            "object": "chatkit.thread_item",
+            "created_at": 11,
+            "thread_id": "fixture-live",
+            "type": "chatkit.fixture_future",
+            "payload": {"nested": [{"marker": "fixture-value"}, null, false]}
+          },
+          {
+            "id": "fixture-answer",
+            "object": "chatkit.thread_item",
+            "created_at": 12,
+            "thread_id": "fixture-live",
+            "type": "chatkit.assistant_message",
+            "content": [{"type": "output_text", "text": "Ready.", "annotations": []}]
+          }
+        ],
+        "next_after": ["fixture-tool", null]
+      },
+      "fixture-empty": {
+        "thread": {
+          "id": "fixture-empty",
+          "object": "chatkit.thread",
+          "created_at": 11,
+          "status": {"type": "active"},
+          "title": null,
+          "user": "fixture-alice"
+        },
+        "items": [],
+        "next_after": [null]
+      }
+    },
+    "archived": {
+      "fixture-deleted": {
+        "thread": {
+          "id": "fixture-deleted",
+          "object": "chatkit.thread",
+          "created_at": 8,
+          "status": {"type": "active"},
+          "title": null,
+          "user": "fixture-alice"
+        },
+        "items": [
+          {
+            "id": "fixture-old",
+            "object": "chatkit.thread_item",
+            "created_at": 9,
+            "thread_id": "fixture-deleted",
+            "type": "chatkit.user_message",
+            "attachments": [],
+            "content": [{"type": "input_text", "text": "Keep this captured history."}]
+          }
+        ],
+        "next_after": [null],
+        "deletion": {"id": "fixture-deleted", "object": "chatkit.thread.deleted", "deleted": true}
+      }
+    }
+  }
+}
