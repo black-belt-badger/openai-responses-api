@@ -1,0 +1,1 @@
+{"method":"POST","url":"/v1/completions","custom_id":"blue","body":{"model":"davinci-002","prompt":"blue?"}}
