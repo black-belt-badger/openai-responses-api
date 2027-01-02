@@ -2,7 +2,8 @@
 {-# LANGUAGE TypeApplications #-}
 module HttpSpec (spec) where
 
-import Data.Aeson (Value(..), decode, eitherDecode, encode, object, toJSON, (.=))
+import Control.Monad (forM_)
+import Data.Aeson (Result(..), Value(..), decode, eitherDecode, encode, fromJSON, object, toJSON, (.=))
 import qualified Data.Aeson.KeyMap as KM
 import Data.Either (isLeft)
 import Data.List.NonEmpty (NonEmpty(..))
@@ -82,6 +83,45 @@ spec = do
           , R.betaCreateResponseTools = R.Present [tool] }
     Just (toJSON req) `shouldBe` decode
       "{\"multi_agent\":{\"enabled\":true},\"tools\":[{\"type\":\"function\",\"name\":\"lookup\",\"parameters\":{},\"strict\":null}]}"
+
+  describe "beta multi-agent wire settings" $ do
+    it "keeps header opt-in independent of enablement and shared create fields" $ do
+      let reasoning = R.mkReasoning
+            { R.reasoningSummary = R.Present (Just R.ReasoningSummaryValueConcise) }
+          shared = R.mkBetaCreateResponse
+            { R.betaCreateResponseReasoning = R.Present (Just reasoning)
+            , R.betaCreateResponseMaxToolCalls = R.Present (Just 4) }
+          settings = ["reasoning" .= object ["summary" .= String "concise"], "max_tool_calls" .= (4 :: Int)]
+          enabled flag = R.Present (Just (R.mkBetaMultiAgentParam flag))
+          agent flag = "multi_agent" .= object ["enabled" .= flag]
+          header = [("OpenAI-Beta", "responses_multi_agent=v1")]
+          parts mode body = R.RequestParts R.POST ["responses"] [R.Scalar "beta" "true"] mode (Just body)
+      R.requestParts (R.BetaCreate R.Beta shared) `shouldBe` parts [] (object settings)
+      forM_ [ (shared, settings)
+            , (shared { R.betaCreateResponseMultiAgent = enabled False }, agent False : settings)
+            , (R.mkBetaCreateResponse { R.betaCreateResponseMultiAgent = enabled True }, [agent True])
+            -- The shared codec also preserves this deployment-unsupported combination.
+            , (shared { R.betaCreateResponseMultiAgent = enabled True }, agent True : settings)
+            ] $ \(req, fields) -> do
+        let body = object fields
+        R.requestParts (R.BetaCreate R.MultiAgentV1 req) `shouldBe` parts header body
+        fromJSON body `shouldBe` Success req
+
+    it "keeps explicit beta compact requests and typed replies available on the wire" $ do
+      let req = R.mkBetaCompactResponseMethodPublicBody (Just "fixture-model")
+          parts = R.RequestParts R.POST ["responses", "compact"] [R.Scalar "beta" "true"]
+            [] (Just (object ["model" .= String "fixture-model"]))
+      R.requestParts (R.BetaCompact R.Beta req) `shouldBe` parts
+      R.requestParts (R.BetaCompact R.MultiAgentV1 req) `shouldBe`
+        parts { R.headers = [("OpenAI-Beta", "responses_multi_agent=v1")] }
+      compact <- either fail pure (eitherDecode @R.BetaCompactResource
+        "{\"object\":\"response.compaction\",\"id\":\"c\",\"created_at\":1,\
+        \\"output\":[{\"type\":\"compaction\",\"id\":\"cmp\",\"encrypted_content\":\"opaque\"}],\
+        \\"usage\":{\"input_tokens\":8,\"output_tokens\":2,\"total_tokens\":10,\
+        \\"input_tokens_details\":{\"cached_tokens\":0,\"cache_write_tokens\":0},\
+        \\"output_tokens_details\":{\"reasoning_tokens\":1}}}")
+      R.betaCompactResourceOutput compact `shouldBe`
+        [R.BetaItemFieldCompaction (R.mkBetaCompactionBody "cmp" "opaque")]
 
   it "uses closed tool lists for HTTP create, compaction and WebSocket create" $ do
     let function = R.NamespaceToolParamToolsElementFunction (R.mkFunctionToolParam "lookup")
