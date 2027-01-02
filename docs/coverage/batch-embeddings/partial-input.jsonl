@@ -1,0 +1,5 @@
+{"custom_id":"A","method":"POST","url":"/v1/embeddings","body":{"model":"text-embedding-3-small","input":["tea","coffee"],"dimensions":2,"encoding_format":"float"}}
+{"custom_id":"B","method":"POST","url":"/v1/embeddings","body":{"model":"text-embedding-3-small","input":[[12,34],[56]],"dimensions":2,"encoding_format":"base64"}}
+{"custom_id":"C","method":"POST","url":"/v1/embeddings","body":{"model":"text-embedding-3-small","input":"tea"}}
+{"custom_id":"D","method":"POST","url":"/v1/embeddings","body":{"model":"text-embedding-3-small","input":[12,34]}}
+{"custom_id":"E","method":"POST","url":"/v1/embeddings","body":{"model":"text-embedding-3-small","input":["tea","coffee"]}}

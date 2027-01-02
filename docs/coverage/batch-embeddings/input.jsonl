@@ -1,0 +1,2 @@
+{"custom_id":"A","method":"POST","url":"/v1/embeddings","body":{"model":"text-embedding-3-small","input":["tea","coffee"],"dimensions":2,"encoding_format":"float"}}
+{"custom_id":"B","method":"POST","url":"/v1/embeddings","body":{"model":"text-embedding-3-small","input":[[12,34],[56]],"dimensions":2,"encoding_format":"base64"}}
