@@ -13,7 +13,10 @@ Set `OFFLINE` to the loopback-only wrapper, `TMPDIR` to writable executable
 scratch space, `BATCH_MILESTONE` to the accepted #126 artifact directory and
 `CANDIDATE` to its prepared build directory. Use GHC and ghc-pkg 9.10.3 on
 `PATH`. The candidate needs the frozen plan, the two unpacked fixture paths
-and the two database pointers under `evidence/`. Run from the repository root:
+and the `evidence/package-db.original` and `evidence/third-party-db` database
+pointers. The original registration matches the compiled libraries' dependency
+IDs. The public interface snapshot has different dependency IDs and is used
+for import checks. Run from the repository root:
 
 ```sh
 "$OFFLINE" bash docs/coverage/batch-responses-compatibility/replay.sh

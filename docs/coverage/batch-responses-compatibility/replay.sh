@@ -40,14 +40,14 @@ printf 'API and Demo fixtures match both archive members.\n'
 
 compiler=$(ghc --numeric-version)
 [[ $compiler == 9.10.3 ]] || { printf 'Expected GHC 9.10.3, got %s\n' "$compiler" >&2; exit 1; }
-public_db=$(cat "$candidate/evidence/package-db")
+public_db=$(cat "$candidate/evidence/package-db.original")
 third_party_db=$(cat "$candidate/evidence/third-party-db")
 for db in "$public_db" "$third_party_db"; do
   [[ $db == /* && -f $db/package.cache ]] ||
     { printf 'Missing absolute package database: %s\n' "$db" >&2; exit 1; }
 done
 
-aeson=aeson-2.2.5.1-2c2893fc31cba408d6f4571e47b5fdfc2b4397f280bbbef9f956115561920d53
+aeson=aeson-2.2.5.1-71381c018490299932b3f3b71007123067138b10767f060a5d7010e81f856e7d
 bytestring=bytestring-0.12.2.0-c657
 for sdk in "$api-inplace" "$responses-inplace"; do
   deps=$(ghc-pkg --global --no-user-package-db --package-db="$third_party_db" \
