@@ -1,0 +1,74 @@
+[
+  {
+    "case": "active",
+    "principal": "fixture-alice",
+    "now": 99,
+    "session": {"user": "fixture-alice", "status": "active", "expires_at": 100},
+    "history": {"owner": "fixture-alice", "id": "fixture-history"},
+    "expected": {
+      "result": "active",
+      "record": {"user": "fixture-alice", "status": "active", "expires_at": 100, "client_secret": "[REDACTED]"},
+      "history": "fixture-history"
+    }
+  },
+  {
+    "case": "expiry-boundary",
+    "principal": "fixture-alice",
+    "now": 100,
+    "session": {"user": "fixture-alice", "status": "active", "expires_at": 100},
+    "history": {"owner": "fixture-alice", "id": "fixture-history"},
+    "expected": {
+      "result": "expired",
+      "record": {"user": "fixture-alice", "status": "active", "expires_at": 100, "client_secret": "[REDACTED]"},
+      "history": null
+    }
+  },
+  {
+    "case": "expired",
+    "principal": "fixture-alice",
+    "now": 99,
+    "session": {"user": "fixture-alice", "status": "expired", "expires_at": 100},
+    "history": {"owner": "fixture-alice", "id": "fixture-history"},
+    "expected": {
+      "result": "expired",
+      "record": {"user": "fixture-alice", "status": "expired", "expires_at": 100, "client_secret": "[REDACTED]"},
+      "history": null
+    }
+  },
+  {
+    "case": "cancelled",
+    "principal": "fixture-alice",
+    "now": 99,
+    "session": {"user": "fixture-alice", "status": "cancelled", "expires_at": 100},
+    "history": {"owner": "fixture-alice", "id": "fixture-history"},
+    "expected": {
+      "result": "cancelled",
+      "record": {"user": "fixture-alice", "status": "cancelled", "expires_at": 100, "client_secret": "[REDACTED]"},
+      "history": null
+    }
+  },
+  {
+    "case": "wrong-user",
+    "principal": "fixture-bob",
+    "now": 99,
+    "session": {"user": "fixture-alice", "status": "active", "expires_at": 100},
+    "history": {"owner": "fixture-alice", "id": "fixture-history"},
+    "expected": {
+      "result": "wrong_user",
+      "record": {"user": "fixture-alice", "status": "active", "expires_at": 100, "client_secret": "[REDACTED]"},
+      "history": null
+    }
+  },
+  {
+    "case": "wrong-history-owner",
+    "principal": "fixture-alice",
+    "now": 99,
+    "session": {"user": "fixture-alice", "status": "active", "expires_at": 100},
+    "history": {"owner": "fixture-bob", "id": "fixture-history"},
+    "expected": {
+      "result": "active",
+      "record": {"user": "fixture-alice", "status": "active", "expires_at": 100, "client_secret": "[REDACTED]"},
+      "history": null
+    }
+  }
+]
