@@ -22,14 +22,18 @@ def unique_object(pairs):
 def load_fixture(path):
     try:
         with open(path, encoding="utf-8") as fixture:
-            return json.load(fixture, object_pairs_hook=unique_object,
-                             parse_float=FractionalNumber, parse_constant=invalid_constant)
+            return decode_json(fixture.read())
     except (OSError, UnicodeError, ValueError):
         sys.exit("ChatKit fixtures must contain one JSON document with unique object keys.")
 
 
 def invalid_constant(_):
     raise ValueError("invalid JSON constant")
+
+
+def decode_json(source):
+    return json.loads(source, object_pairs_hook=unique_object,
+                      parse_float=FractionalNumber, parse_constant=invalid_constant)
 
 
 if __name__ == "__main__":

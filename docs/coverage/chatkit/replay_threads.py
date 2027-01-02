@@ -3,7 +3,7 @@
 import sys
 from copy import deepcopy
 
-from fixture_json import FractionalNumber, load_fixture
+from fixture_json import decode_json, load_fixture
 
 
 class ReplayError(ValueError):
@@ -112,11 +112,11 @@ def check(fixture):
     require(comparable_json(replay(altered, principal)) != expected,
             "opaque JSON boolean was confused with a number")
     nested[2] = False
-    nested[3] = FractionalNumber("9007199254740993.0")
+    nested[3] = decode_json("9007199254740993.0")
     require(comparable_json(replay(altered, principal)) != expected,
             "opaque JSON number lost precision")
-    nested[3] = FractionalNumber("9007199254740992.0")
-    nested[4] = FractionalNumber("1e401")
+    nested[3] = decode_json("9007199254740992.0")
+    nested[4] = decode_json("1e401")
     require(comparable_json(replay(altered, principal)) != expected,
             "opaque JSON exponent was lost")
     print("PASS stable ordered replay, opaque items and archived deletion history")
