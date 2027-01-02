@@ -23,26 +23,27 @@ if [[ "$pinned" != "$expected" || "$current" != "$pinned" ]]; then
 fi
 echo 'PASS both pinned ChatKit session rows'
 
-python3 - "$directory/fixtures.json" <<'PYTHON'
-import json
-import sys
+thread_rows() {
+  awk -F '\t' '$1 ~ /\/chatkit\/subresources\/threads\// ||
+               $7 ~ /^\/chatkit\/threads(\/|$)/' | LC_ALL=C sort
+}
 
+pinned=$(git show "$pin:$catalog" | thread_rows)
+current=$(thread_rows < "$catalog")
+expected=$(cat <<'ROWS'
+beta/subresources/chatkit/subresources/threads/methods/delete.md	138	unresolved	HTTP	v1	DELETE	/chatkit/threads/{}	763ff30b0d396b1d084ba04eaedcb18c3997f243c8397c42e3a434089996fe5a
+beta/subresources/chatkit/subresources/threads/methods/list.md	138	unresolved	HTTP	v1	GET	/chatkit/threads	3ee1dc9f66970e207de020aa78e97b08454b82bd3c7691637096789628271e81
+beta/subresources/chatkit/subresources/threads/methods/list_items.md	138	unresolved	HTTP	v1	GET	/chatkit/threads/{}/items	636ec0e2a82f40ad9f123907db8ecc4f8dac0c46a80ba8e2731d1186e7a4c8e5
+beta/subresources/chatkit/subresources/threads/methods/retrieve.md	138	unresolved	HTTP	v1	GET	/chatkit/threads/{}	d05ed0728d4106f46a669b1ddc9cf4c4ae7d63b356e0c2060ac2196cc888fe30
+ROWS
+)
+if [[ "$pinned" != "$expected" || "$current" != "$pinned" ]]; then
+  echo 'ChatKit thread inventory drift. Reconcile the changed, missing or new rows before replay.' >&2
+  exit 1
+fi
+echo 'PASS four pinned ChatKit thread and item rows'
 
-def unique_object(pairs):
-    result = {}
-    for key, value in pairs:
-        if key in result:
-            raise ValueError("duplicate object key")
-        result[key] = value
-    return result
-
-
-try:
-    with open(sys.argv[1], encoding="utf-8") as fixture:
-        json.load(fixture, object_pairs_hook=unique_object)
-except (UnicodeError, ValueError):
-    sys.exit("ChatKit fixtures must contain one JSON document with unique object keys.")
-PYTHON
+python3 -B "$directory/fixture_json.py" "$directory/fixtures.json"
 
 jq -e '
   # The raw response and browser credential exist only in this process.
@@ -91,3 +92,5 @@ jq -e '
   end
 ' "$directory/fixtures.json" >/dev/null
 echo 'PASS lifecycle, per-user history isolation and redacted records'
+
+python3 -B "$directory/replay_threads.py" "$directory/thread-fixtures.json"

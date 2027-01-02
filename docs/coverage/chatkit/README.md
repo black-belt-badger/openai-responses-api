@@ -110,10 +110,5 @@ open. Any future hosted work needs an independently supported route, access
 and billing checks, request and cleanup caps, a dollar ceiling and explicit
 approval under #125.
 
-[#187](https://github.com/black-belt-badger/openai-responses-api/issues/187)
-owns thread export and pagination. Carry forward server-derived ownership and
-synthetic data. Check ordered messages, tool items, unknown variants, page and
-cursor boundaries, and deleted-thread behavior offline. Compare separately
-with [Conversations #59](https://github.com/black-belt-badger/openai-responses-api/issues/59).
-Thread access and retention remain open. Live deletion requires separate
-approval.
+See [thread and item migration](thread-migration.md) for the separate #187
+replay and its inventory comparison.
