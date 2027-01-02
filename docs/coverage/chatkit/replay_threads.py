@@ -1,10 +1,9 @@
 """Replay a synthetic export without making requests or executing item content."""
 
-import json
 import sys
 from copy import deepcopy
 
-from fixture_json import load_fixture
+from fixture_json import FractionalNumber, load_fixture
 
 
 class ReplayError(ValueError):
@@ -22,8 +21,12 @@ def record_id(record):
     return identifier
 
 
-def encoded_json(value):
-    return json.dumps(value, sort_keys=True, allow_nan=False)
+def comparable_json(value):
+    if isinstance(value, dict):
+        return {key: comparable_json(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [comparable_json(item) for item in value]
+    return type(value), value
 
 
 def replay_pages(pages, validate):
@@ -72,7 +75,7 @@ def replay(export, principal):
         require(thread_id not in active and thread_id not in archived, "duplicate capture")
         deletion = capture["deletion"]
         if deletion is None:
-            require(encoded_json(live_by_id.get(thread_id)) == encoded_json(thread), "unlisted live thread")
+            require(comparable_json(live_by_id.get(thread_id)) == comparable_json(thread), "unlisted live thread")
         else:
             require(deletion == {"id": thread_id, "object": "chatkit.thread.deleted",
                                  "deleted": True} and deletion["deleted"] is True,
@@ -99,14 +102,23 @@ def check(fixture):
     export = fixture["export"]
     principal = "fixture-alice"  # Stands in for a server-authenticated identity.
     result = replay(export, principal)
-    expected = encoded_json(fixture["expected"])
-    require(encoded_json(result) == expected
-            and encoded_json(replay(deepcopy(export), principal)) == expected,
+    expected = comparable_json(fixture["expected"])
+    require(comparable_json(result) == expected
+            and comparable_json(replay(deepcopy(export), principal)) == expected,
             "replay differs from expected history")
     altered = deepcopy(export)
-    altered["captures"][0]["pages"][1]["data"][0]["payload"]["nested"][2] = 0
-    require(encoded_json(replay(altered, principal)) != expected,
+    nested = altered["captures"][0]["pages"][1]["data"][0]["payload"]["nested"]
+    nested[2] = 0
+    require(comparable_json(replay(altered, principal)) != expected,
             "opaque JSON boolean was confused with a number")
+    nested[2] = False
+    nested[3] = FractionalNumber("9007199254740993.0")
+    require(comparable_json(replay(altered, principal)) != expected,
+            "opaque JSON number lost precision")
+    nested[3] = FractionalNumber("9007199254740992.0")
+    nested[4] = FractionalNumber("1e401")
+    require(comparable_json(replay(altered, principal)) != expected,
+            "opaque JSON exponent was lost")
     print("PASS stable ordered replay, opaque items and archived deletion history")
 
     def rejects(reason, edit, user=principal):

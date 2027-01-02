@@ -91,7 +91,7 @@
                 "created_at": 11,
                 "thread_id": "fixture-live",
                 "type": "chatkit.fixture_future",
-                "payload": {"nested": [{"marker": "fixture-value"}, null, false]}
+                "payload": {"nested": [{"marker": "fixture-value"}, null, false, 9007199254740992.0, 1e400]}
               },
               {
                 "id": "fixture-answer",
@@ -203,7 +203,7 @@
             "created_at": 11,
             "thread_id": "fixture-live",
             "type": "chatkit.fixture_future",
-            "payload": {"nested": [{"marker": "fixture-value"}, null, false]}
+            "payload": {"nested": [{"marker": "fixture-value"}, null, false, 9007199254740992.0, 1e400]}
           },
           {
             "id": "fixture-answer",
