@@ -1,0 +1,50 @@
+[
+  {
+    "case": "empty",
+    "method": "GET",
+    "path": "/models",
+    "status": 200,
+    "body": {"object": "list", "data": [], "first_id": null, "last_id": null, "has_more": false}
+  },
+  {
+    "case": "open-id",
+    "method": "GET",
+    "path": "/models",
+    "status": 200,
+    "body": {
+      "object": "list",
+      "data": [{"id": "fixture:unlisted-v2", "object": "model", "created": 1800000000, "owned_by": "fixture-org"}],
+      "first_id": "fixture:unlisted-v2",
+      "last_id": "fixture:unlisted-v2",
+      "has_more": false
+    }
+  },
+  {
+    "case": "null-date",
+    "method": "GET",
+    "path": "/models/{model}",
+    "status": 200,
+    "body": {"id": "fixture:unlisted-v2", "object": "model", "created": 1800000000, "owned_by": "fixture-org", "shutdown_date": null}
+  },
+  {
+    "case": "dated",
+    "method": "GET",
+    "path": "/models/{model}",
+    "status": 200,
+    "body": {"id": "fixture:scheduled", "object": "model", "created": 1800000000, "owned_by": "fixture-org", "shutdown_date": "2027-06-30"}
+  },
+  {
+    "case": "denied",
+    "method": "GET",
+    "path": "/models/{model}",
+    "status": 403,
+    "body": {"error": "Fixture credential cannot retrieve models."}
+  },
+  {
+    "case": "inaccessible",
+    "method": "GET",
+    "path": "/models/{model}",
+    "status": 404,
+    "body": {"error": {"type": "invalid_request_error", "message": "Fixture model not found or inaccessible.", "param": null, "code": null}}
+  }
+]
